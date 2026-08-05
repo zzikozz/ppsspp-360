@@ -24,6 +24,8 @@ public:
 		std::string path;
 		std::string filename;
 		std::string title;
+		bool isDir;
+		bool isGameFile;
 	};
 
 	enum Tab { TAB_RECENT = 0, TAB_GAMES, TAB_COUNT };
@@ -48,16 +50,27 @@ public:
 
 	// In-game menu (used during emulation)
 	bool IsInGameMenuActive() const { return inGameMenuActive_; }
-	void SetInGameMenuActive(bool active) { inGameMenuActive_ = active; wantsExitToMenu_ = false; inGameMenuSel_ = 0; inGameMenuFocus_ = INGMENU_LEFT; }
+	void SetInGameMenuActive(bool active) { inGameMenuActive_ = active; wantsExitToMenu_ = false; wantsExitToXbox_ = false; wantsResetGame_ = false; inGameMenuSel_ = 0; inGameMenuFocus_ = INGMENU_LEFT; }
 	bool WantsExitToMenu() const { return wantsExitToMenu_; }
 	void ClearExitToMenu() { wantsExitToMenu_ = false; }
+	bool WantsExitToXbox() const { return wantsExitToXbox_; }
+	void ClearExitToXbox() { wantsExitToXbox_ = false; }
+	bool WantsResetGame() const { return wantsResetGame_; }
+	void ClearResetGame() { wantsResetGame_ = false; }
 	void UpdateInGameMenu(DWORD buttons);
 	void RenderInGameMenu();
+	void ShowToast(const char *msg);
+	void RenderToast();
 
 private:
 	void ScanGames();
 	void ScanRecent();
 	void ScanDirs();
+	void PopulateCurrentDir();
+	void EnumerateDevices();
+	bool IsRootDir(const std::string &dir);
+	std::string ParentDir(const std::string &dir);
+	static bool IsGameFile(const char *name);
 	void SaveRecent();
 	void LoadRecent();
 	void LoadSearchDirs();
@@ -79,6 +92,7 @@ private:
 	int  StringWidth(const char *str, int scale);
 
 	// Layout rendering
+	void RenderAnimatedBackground();
 	void RenderTabBar();
 	void RenderGameList();
 	void RenderGrid();
@@ -90,6 +104,7 @@ private:
 	bool active_;
 	bool wantsSettings_;
 	bool scanDone_;
+	std::string currentDir_;
 	std::vector<std::string> searchDirs_;
 	int selectedIndex_;
 	int scrollOffset_;
@@ -136,10 +151,16 @@ private:
 	// In-game menu
 	bool inGameMenuActive_;
 	bool wantsExitToMenu_;
+	bool wantsExitToXbox_;
+	bool wantsResetGame_;
 	int inGameMenuSel_;
 	InGameMenuFocus inGameMenuFocus_;
 	DWORD igmPrevButtons_;
 	int igmRepeatDelay_;
+
+	// Toast
+	char toastMsg_[64];
+	DWORD toastEndTime_;
 
 	// Background animation
 	float startTime_;

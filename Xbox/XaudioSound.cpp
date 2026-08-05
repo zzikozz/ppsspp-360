@@ -61,8 +61,7 @@ int NativeMix(short *audio, int num_samples) {
         memset(audio, 0, num_samples * 2 * sizeof(short));
     }
 
-    // XAudio2 on Xbox 360 expects native big-endian PCM.
-    // PSP audio pipeline already produces native-endian s16, so no swap needed.
+    // PSP audio pipeline already produces native-endian s16 for XAudio2 on Xbox 360.
 
     return num_samples;
 }
