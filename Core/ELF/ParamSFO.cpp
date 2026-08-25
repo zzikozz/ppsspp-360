@@ -64,7 +64,6 @@ static void WriteLE32(u8 *p, u32 v)
 	p[3] = (u8)((v >> 24) & 0xFF);
 }
 #endif
-
 void ParamSFOData::SetValue(std::string key, unsigned int value, int max_size)
 {
 	values[key].type = VT_INT;
@@ -302,7 +301,6 @@ bool ParamSFOData::WriteSFO(u8 **paramsfo, size_t *size)
 	u8* data = new u8[total_size];
 	*paramsfo = data;
 	memset(data, 0, total_size);
-
 #ifdef _XBOX
 	WriteLE32(data + 0, header.magic);
 	WriteLE32(data + 4, header.version);

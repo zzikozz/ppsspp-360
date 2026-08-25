@@ -1010,7 +1010,7 @@ void TransformDrawEngineDX9::SubmitPrim(void *verts, void *inds, GEPrimitiveType
 	dc.prim = prim;
 	dc.vertexCount = vertexCount;
 	if (inds) {
-		GetIndexBounds(inds, vertexCount, vertType, &dc.indexLowerBound, &dc.indexUpperBound);
+		GetIndexBoundsDX9(inds, vertexCount, vertType, &dc.indexLowerBound, &dc.indexUpperBound);
 	} else {
 		dc.indexLowerBound = 0;
 		dc.indexUpperBound = vertexCount - 1;

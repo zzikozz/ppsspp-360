@@ -604,6 +604,7 @@ KernelObject *KernelObjectPool::CreateByIDType(int type)
 }
 
 struct SystemStatus {
+#ifdef _XBOX
 	SceSize_le size;
 	SceUInt_le status;
 	SceUInt_le clockPart1;
@@ -611,6 +612,15 @@ struct SystemStatus {
 	SceUInt_le perfcounter1;
 	SceUInt_le perfcounter2;
 	SceUInt_le perfcounter3;
+#else
+	SceSize size;
+	SceUInt status;
+	SceUInt clockPart1;
+	SceUInt clockPart2;
+	SceUInt perfcounter1;
+	SceUInt perfcounter2;
+	SceUInt perfcounter3;
+#endif
 };
 
 int sceKernelReferSystemStatus(u32 statusPtr) {

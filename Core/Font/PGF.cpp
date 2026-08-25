@@ -38,20 +38,44 @@ static int getBits(int numBits, const u8 *buf, size_t pos) {
 	_dbg_assert_msg_(SCEFONT, numBits <= 32, "Unable to return more than 32 bits, %d requested", numBits);
 
 	const size_t wordpos = pos >> 5;
+#ifdef _XBOX
+	// The PGF format stores its bit fields little-endian.  Read the source
+	// words byte-wise so this is correct on big-endian hosts (Xbox 360),
+	// where a native u32 load would swap the byte order and corrupt every
+	// charmap/glyph access.  On little-endian hosts this is identical to
+	// loading a plain u32.
+	const u8 *p = buf + wordpos * 4;
+	const u32 word = p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24);
+#else
 	const u32 *wordbuf = (const u32 *)buf;
+#endif
 	const u8 bitoff = pos & 31;
 
 	// Might just be in one, has to be within two.
 	if (bitoff + numBits < 32) {
 		const u32 mask = (1 << numBits) - 1;
+#ifdef _XBOX
+		return (word >> bitoff) & mask;
+#else
 		return (wordbuf[wordpos] >> bitoff) & mask;
+#endif
 	} else {
+#ifdef _XBOX
+		int v = (int)(word >> bitoff);
+#else
 		int v = wordbuf[wordpos] >> bitoff;
+#endif
 
 		const u8 done = 32 - bitoff;
 		const u8 remaining = numBits - done;
 		const u32 mask = (1 << remaining) - 1;
+#ifdef _XBOX
+		const u8 *q = buf + (wordpos + 1) * 4;
+		const u32 next = q[0] | (q[1] << 8) | (q[2] << 16) | ((u32)q[3] << 24);
+		v |= (int)((next & mask) << done);
+#else
 		v |= (wordbuf[wordpos + 1] & mask) << done;
+#endif
 		return v;
 	}
 }
@@ -331,7 +355,11 @@ bool PGF::GetCharInfo(int charCode, PGFCharInfo *charInfo, int altCharCode) {
 	charInfo->sfp26Height = glyph.dimensionHeight;
 	charInfo->sfp26Ascender = glyph.yAdjustH;
 	// Font y goes upwards.  If top is 10 and height is 11, the descender is approx. -1 (below 0.)
+#ifdef _XBOX
 	charInfo->sfp26Descender = charInfo->sfp26Ascender - (s32_le)charInfo->sfp26Height;
+#else
+	charInfo->sfp26Descender = charInfo->sfp26Ascender - charInfo->sfp26Height;
+#endif
 	charInfo->sfp26BearingHX = glyph.xAdjustH;
 	charInfo->sfp26BearingHY = glyph.yAdjustH;
 	charInfo->sfp26BearingVX = glyph.xAdjustV;
@@ -522,11 +550,25 @@ void PGF::DrawCharacter(const GlyphImage *image, int clipX, int clipY, int clipW
 		// No Glyph available for this charCode, try to use the alternate char.
 		charCode = altCharCode;
 		if (!GetCharGlyph(charCode, glyphType, glyph)) {
+#ifdef _XBOX
+			static int missingLogCount = 0;
+			if (missingLogCount < 16) {
+				missingLogCount++;
+				ERROR_LOG(SCEFONT, "DrawCharacter: no glyph for code=%d alt=%d type=%d", charCode, altCharCode, glyphType);
+			}
+#endif
 			return;
 		}
 	}
 
 	if (glyph.w <= 0 || glyph.h <= 0) {
+#ifdef _XBOX
+		static int badMetricsLogCount = 0;
+		if (badMetricsLogCount < 16) {
+			badMetricsLogCount++;
+			WARN_LOG(SCEFONT, "DrawCharacter: glyph code=%d has bad metrics w=%d h=%d ptr=%d", charCode, glyph.w, glyph.h, (int)glyph.ptr);
+		}
+#endif
 		return;
 	}
 
@@ -542,6 +584,15 @@ void PGF::DrawCharacter(const GlyphImage *image, int clipX, int clipY, int clipW
 	int x = image->xPos64 >> 6;
 	int y = image->yPos64 >> 6;
 
+#ifdef _XBOX
+	{
+		static int drawLogCount = 0;
+		if (drawLogCount < 32) {
+			drawLogCount++;
+			INFO_LOG(SCEFONT, "DrawCharacter code=%d -> w=%d h=%d left=%d top=%d advH=%d advV=%d ptr=%d flags=%08x nPix=%d imgfmt=%d", charCode, glyph.w, glyph.h, glyph.left, glyph.top, glyph.advanceH, glyph.advanceV, (int)glyph.ptr, glyph.flags, numberPixels, (u32)image->pixelFormat);
+		}
+	}
+#endif
 	while (pixelIndex < numberPixels && bitPtr + 8 < fontDataSize * 8) {
 		// This is some kind of nibble based RLE compression.
 		int nibble = consumeBits(4, fontData, bitPtr);
@@ -607,6 +658,15 @@ void PGF::DrawCharacter(const GlyphImage *image, int clipX, int clipY, int clipW
 		}
 	}
 
+#ifdef _XBOX
+	if (pixelIndex < numberPixels) {
+		static int shortLogCount = 0;
+		if (shortLogCount < 16) {
+			shortLogCount++;
+			WARN_LOG(SCEFONT, "DrawCharacter: glyph code=%d short decode %d/%d pixels", charCode, pixelIndex, numberPixels);
+		}
+	}
+#endif
 	gpu->InvalidateCache(image->bufferPtr, image->bytesPerLine * image->bufHeight, GPU_INVALIDATE_SAFE);
 }
 

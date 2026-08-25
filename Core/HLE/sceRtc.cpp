@@ -17,8 +17,9 @@
 
 #ifdef _WIN32
 #include "Common/CommonWindows.h"
-#ifndef _XBOX
+#ifdef _XBOX
  // timeval already defined in xtl.h
+#else
 #include <Winsock2.h>
 #endif
 #else

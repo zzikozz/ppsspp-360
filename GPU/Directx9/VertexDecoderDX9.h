@@ -210,8 +210,11 @@ public:
 	void Jit_PosFloat();
 
 private:
-	bool CompileStep(const VertexDecoderDX9 &dec, int i);
-	const VertexDecoderDX9 *dec_;
-};
-#endif
-};
+ 	bool CompileStep(const VertexDecoderDX9 &dec, int i);
+ 	const VertexDecoderDX9 *dec_;
+ };
+ #endif
+
+void GetIndexBoundsDX9(const void *inds, int count, u32 vertType, u16 *indexLowerBound, u16 *indexUpperBound);
+
+}  // namespace DX9

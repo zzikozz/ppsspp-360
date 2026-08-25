@@ -550,7 +550,6 @@ bool DeleteDirRecursively(const std::string &directory)
 	// windows loop
 	do
 	{
-
 #ifndef NO_UNICODE
 		const std::string virtualName = ConvertWStringToUTF8(ffd.cFileName);
 #else

@@ -67,9 +67,9 @@ void TransformDrawEngineDX9::SubmitSpline(void* control_points, void* indices, i
 	u16 index_upper_bound = count_u * count_v - 1;
 	bool indices_16bit = (vertex_type & GE_VTYPE_IDX_MASK) == GE_VTYPE_IDX_16BIT;
 	u8* indices8 = (u8*)indices;
-	u16* indices16 = (u16*)indices;
+	u16_le* indices16 = (u16_le*)indices;
 	if (indices)
-		GetIndexBounds(indices, count_u*count_v, vertex_type, &index_lower_bound, &index_upper_bound);
+		GetIndexBoundsDX9(indices, count_u*count_v, vertex_type, &index_lower_bound, &index_upper_bound);
 
 	int num_patches_u = count_u - 3;
 	int num_patches_v = count_v - 3;

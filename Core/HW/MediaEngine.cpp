@@ -86,9 +86,10 @@ void ffmpeg_logger(void *, int level, const char *format, va_list va_args) {
 }
 
 bool InitFFmpeg() {
+#ifdef _XBOX
 	avcodec_register_all();
 	av_register_all();
-
+#endif
 #ifdef _DEBUG
 	av_log_set_level(AV_LOG_VERBOSE);
 #else
@@ -249,10 +250,15 @@ bool MediaEngine::openContext() {
 #ifdef USE_FFMPEG
 	InitFFmpeg();
 
+#ifdef _XBOX
 	if (m_pFormatCtx || !m_pdata) {
 		ERROR_LOG(ME, "MediaEngine::openContext: m_pFormatCtx=%p, m_pdata=%p", m_pFormatCtx, m_pdata);
 		return false;
 	}
+#else
+	if (m_pFormatCtx || !m_pdata)
+		return false;
+#endif
 	m_mpegheaderReadPos = 0;
 	m_decodingsize = 0;
 
@@ -263,6 +269,7 @@ bool MediaEngine::openContext() {
 	m_pFormatCtx->pb = m_pIOContext;
 
 	// Open video file
+#ifdef _XBOX
 	if (avformat_open_input((AVFormatContext**)&m_pFormatCtx, NULL, NULL, NULL) != 0) {
 		ERROR_LOG(ME, "MediaEngine::openContext: avformat_open_input failed");
 		return false;
@@ -272,6 +279,13 @@ bool MediaEngine::openContext() {
 		ERROR_LOG(ME, "MediaEngine::openContext: avformat_find_stream_info failed");
 		return false;
 	}
+#else
+	if (avformat_open_input((AVFormatContext**)&m_pFormatCtx, NULL, NULL, NULL) != 0)
+		return false;
+
+	if (avformat_find_stream_info(m_pFormatCtx, NULL) < 0)
+		return false;
+#endif
 
 	if (m_videoStream >= (int)m_pFormatCtx->nb_streams) {
 		WARN_LOG_REPORT(ME, "Bad video stream %d", m_videoStream);
@@ -295,10 +309,15 @@ bool MediaEngine::openContext() {
 
 	// Find the decoder for the video stream
 	AVCodec *pCodec = avcodec_find_decoder(m_pCodecCtx->codec_id);
+#ifdef _XBOX
 	if(pCodec == NULL) {
 		ERROR_LOG(ME, "MediaEngine::openContext: avcodec_find_decoder failed for codec_id=%d", m_pCodecCtx->codec_id);
 		return false;
 	}
+#else
+	if(pCodec == NULL)
+		return false;
+#endif
 
 	// Open codec
 	AVDictionary *optionsDict = 0;
@@ -346,7 +365,11 @@ int MediaEngine::addStreamData(u8* buffer, int addSize) {
 #ifdef USE_FFMPEG
 		if (!m_pFormatCtx) {
 			m_pdata->get_front(m_mpegheader, sizeof(m_mpegheader));
+#ifdef _XBOX
 			int mpegoffset = (int)(*(s32_be*)(m_mpegheader + 8));
+#else
+			int mpegoffset = bswap32(*(int*)(m_mpegheader + 8));
+#endif
 			m_pdata->pop_front(0, mpegoffset);
 			openContext();
 		}
@@ -468,10 +491,16 @@ bool MediaEngine::stepVideo(int videoPixelMode) {
 
 // Helpers that null out alpha (which seems to be the case on the PSP.)
 // Some games depend on this, for example Sword Art Online (doesn't clear A's from buffer.)
+
 inline void writeVideoLineRGBA(void *destp, const void *srcp, int width) {
 	// TODO: Use SSE/NEON, investigate why AV_PIX_FMT_RGB0 does not work.
+#ifdef _XBOX
 	u32_le *dest = (u32_le *)destp;
 	const u32_le *src = (u32_le *)srcp;
+#else
+	u32 *dest = (u32 *)destp;
+	const u32 *src = (u32 *)srcp;
+#endif
 
 	u32 mask = 0x00FFFFFF;
 	for (int i = 0; i < width; ++i) {
@@ -485,8 +514,13 @@ inline void writeVideoLineABGR5650(void *destp, const void *srcp, int width) {
 
 inline void writeVideoLineABGR5551(void *destp, const void *srcp, int width) {
 	// TODO: Use SSE/NEON.
+#ifdef _XBOX
 	u16_le *dest = (u16_le *)destp;
 	const u16_le *src = (u16_le *)srcp;
+#else
+	u16 *dest = (u16 *)destp;
+	const u16 *src = (u16 *)srcp;
+#endif
 
 	u16 mask = 0x7FFF;
 	for (int i = 0; i < width; ++i) {
@@ -496,8 +530,13 @@ inline void writeVideoLineABGR5551(void *destp, const void *srcp, int width) {
 
 inline void writeVideoLineABGR4444(void *destp, const void *srcp, int width) {
 	// TODO: Use SSE/NEON.
+#ifdef _XBOX
 	u16_le *dest = (u16_le *)destp;
 	const u16_le *src = (u16_le *)srcp;
+#else
+	u16 *dest = (u16 *)destp;
+	const u16 *src = (u16 *)srcp;
+#endif
 
 	u16 mask = 0x0FFF;
 	for (int i = 0; i < width; ++i) {
@@ -664,7 +703,9 @@ int MediaEngine::getAudioSamples(u32 bufferPtr) {
 
 	u8 *buffer = Memory::GetPointer(bufferPtr);
 	if (!m_demux) {
+#ifdef _XBOX
 		WARN_LOG(ME, "getAudioSamples: m_demux is NULL");
+#endif
 		return 0;
 	}
 	u8 *audioFrame = 0;
@@ -678,11 +719,17 @@ int MediaEngine::getAudioSamples(u32 bufferPtr) {
 
 	if (m_audioContext != NULL) {
 		if (!AT3Decode(m_audioContext, audioFrame, frameSize, &outbytes, buffer)) {
+#ifdef _XBOX
 			ERROR_LOG(ME, "AT3 decode failed during video playback, frameSize=%d", frameSize);
+#else
+			ERROR_LOG(ME, "AT3 decode failed during video playback");
+#endif
 		}
+#ifdef _XBOX
 		DEBUG_LOG(ME, "AT3 decode OK, outbytes=%d", outbytes);
 	} else {
 		ERROR_LOG(ME, "getAudioSamples: m_audioContext is NULL, no audio decoded");
+#endif
 	}
 
 	if (headerCode1 == 0x24) {

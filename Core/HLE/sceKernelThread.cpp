@@ -1064,8 +1064,12 @@ bool __KernelCheckResumeThreadEnd(Thread *t, SceUID waitingThreadID, u32 &error,
 		s64 cyclesLeft = CoreTiming::UnscheduleEvent(eventThreadEndTimeout, waitingThreadID);
 		if (timeoutPtr != 0)
 			Memory::Write_U32((u32) cyclesToUs(cyclesLeft), timeoutPtr);
+#ifdef _XBOX
 		s32 exitStatus = t->nt.exitStatus;
 		__KernelResumeThreadFromWait(waitingThreadID, exitStatus);
+#else
+		__KernelResumeThreadFromWait(waitingThreadID, t->nt.exitStatus);
+#endif
 		return true;
 	}
 
@@ -3306,7 +3310,11 @@ void __KernelCallAddress(Thread *thread, u32 entryPoint, Action *afterAction, co
 		after->chainedAction = afterAction;
 		after->threadID = thread->GetUID();
 		after->status = thread->nt.status;
+#ifdef _XBOX
 		after->waitType = (WaitType)(u32)thread->nt.waitType;
+#else
+		after->waitType = thread->nt.waitType;
+#endif
 		after->waitID = thread->nt.waitID;
 		after->waitInfo = thread->waitInfo;
 		after->isProcessingCallbacks = thread->isProcessingCallbacks;
@@ -3682,7 +3690,11 @@ std::vector<DebugThreadInfo> GetThreadsInfo()
 		info.initialStack = t->nt.initialStack;
 		info.stackSize = (u32)t->nt.stackSize;
 		info.priority = t->nt.currentPriority;
+#ifdef _XBOX
 		info.waitType = (WaitType)(u32)t->nt.waitType;
+#else
+		info.waitType = t->nt.waitType;
+#endif
 		if(*iter == currentThread)
 			info.curPC = currentMIPS->pc;
 		else

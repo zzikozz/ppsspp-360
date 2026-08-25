@@ -72,6 +72,7 @@ void Config::Load(const char *iniFileName, const char *controllerIniFilename) {
 	general->Get("Browse", &bBrowse, false);
 	general->Get("IgnoreBadMemAccess", &bIgnoreBadMemAccess, true);
 	general->Get("CurrentDirectory", &currentDirectory, "");
+	general->Get("DefaultGameFolder", &sDefaultGameFolder, "game:\\");
 	general->Get("ShowDebuggerOnLoad", &bShowDebuggerOnLoad, false);
 	general->Get("HomebrewStore", &bHomebrewStore, false);
 
@@ -420,6 +421,7 @@ void Config::Save() {
 		general->Set("Browse", bBrowse);
 		general->Set("IgnoreBadMemAccess", bIgnoreBadMemAccess);
 		general->Set("CurrentDirectory", currentDirectory);
+		general->Set("DefaultGameFolder", sDefaultGameFolder);
 		general->Set("ShowDebuggerOnLoad", bShowDebuggerOnLoad);
 		general->Set("ReportingHost", sReportHost);
 		general->Set("AutoSaveSymbolMap", bAutoSaveSymbolMap);

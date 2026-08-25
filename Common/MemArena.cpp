@@ -21,7 +21,6 @@
 #ifdef _XBOX
 static u8 *g_xboxReservationBase = NULL;
 #endif
-
 #ifdef _WIN32
 #include "CommonWindows.h"
 #else
@@ -275,8 +274,9 @@ static bool Memory_TryBase(u8 *base, const MemoryView *views, int num_views, u32
 	// We just mimic the popular BAT setup.
 	size_t position = 0;
 	size_t last_position = 0;
-	
+#ifdef _XBOX
 	void * ptr;
+#endif
 
 	// Zero all the pointers to be sure.
 	for (int i = 0; i < num_views; i++)
@@ -436,6 +436,7 @@ u8 *MemoryMap_Setup(const MemoryView *views, int num_views, u32 flags, MemArena 
 		return 0;
 	}
 #endif
+
 	if (base_attempts)
 		PanicAlert("No possible memory base pointer found!");
 	return base;
@@ -463,4 +464,3 @@ void MemoryMap_Shutdown(const MemoryView *views, int num_views, u32 flags, MemAr
 	}
 #endif
 }
-

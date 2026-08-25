@@ -38,9 +38,10 @@
 #endif
 #endif
 
+#ifdef _XBOX
 template<typename T, typename F>
 struct swap_struct_t;
-
+#endif
 #include "Common.h"
 #include "FileUtil.h"
 #include "../ext/snappy/snappy-c.h"
@@ -118,7 +119,6 @@ namespace SaveStateHelpers {
 	};
 }
 #endif
-
 class PointerWrapSection
 {
 public:
@@ -519,11 +519,12 @@ public:
 		DoHelper<T>::Do(this, x);
 	}
 
+#ifdef _XBOX
 	template<typename T, typename F>
 	void Do(swap_struct_t<T, F> &x) {
 		DoVoid((void *)&x, sizeof(x));
 	}
-
+#endif
 	template<class T>
 	void DoPointer(T* &x, T*const base) {
 		// pointers can be more than 2^31 apart, but you're using this function wrong if you need that much range

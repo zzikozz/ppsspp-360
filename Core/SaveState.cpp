@@ -252,6 +252,7 @@ namespace SaveState
 		return File::Exists(fn);
 	}
 
+#ifdef _XBOX
 	void DeleteSlot(int slot)
 	{
 		std::string fn = GenerateSaveSlotFilename(slot, STATE_EXTENSION);
@@ -261,7 +262,7 @@ namespace SaveState
 		if (!jpg.empty() && File::Exists(jpg))
 			File::Delete(jpg);
 	}
-
+#endif
 	bool HasScreenshotInSlot(int slot)
 	{
 		std::string fn = GenerateSaveSlotFilename(slot, SCREENSHOT_EXTENSION);

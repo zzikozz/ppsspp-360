@@ -473,23 +473,18 @@ void VertexDecoderDX9::Step_NormalFloatMorph() const
 			normal[j] += fv[j] * multiplier;
 	}
 #else
-	float *normal = (float *)(decoded_ + decFmt.nrmoff);
-	u32 *v = (u32 *)normal;
-	memset(normal, 0, sizeof(float)*3);
-	for (int n = 0; n < morphcount; n++)
-	{
-		float multiplier = gstate_c.morphWeights[n];
-		
-		const float *fv = (const float*)(ptr_ + onesize_*n + nrmoff);
-		const u32_le *sv = (const u32_le*)fv;
-		for (int j = 0; j < 3; j++) {
-			v[j] = sv[j];
-		}
-		
-		for (int j = 0; j < 3; j++) {
-			normal[j] += normal[j] * multiplier;
-		}
-	}
+ 	float *normal = (float *)(decoded_ + decFmt.nrmoff);
+ 	memset(normal, 0, sizeof(float)*3);
+ 	for (int n = 0; n < morphcount; n++)
+ 	{
+ 		float multiplier = gstate_c.morphWeights[n];
+ 		if (gstate.reversenormals & 1) {
+ 			multiplier = -multiplier;
+ 		}
+ 		const float_le *fv = (const float_le*)(ptr_ + onesize_*n + nrmoff);
+ 		for (int j = 0; j < 3; j++)
+ 			normal[j] += fv[j] * multiplier;
+ 	}
 
 #endif
 }
@@ -914,7 +909,7 @@ void VertexDecoderDX9::SetVertexType(u32 fmt, VertexDecoderJitCache *jitCache) {
 #endif
 }
 
-void GetIndexBoundsDX9(void *inds, int count, u32 vertType, u16 *indexLowerBound, u16 *indexUpperBound) {
+void GetIndexBoundsDX9(const void *inds, int count, u32 vertType, u16 *indexLowerBound, u16 *indexUpperBound) {
 	// Find index bounds. Could cache this in display lists.
 	// Also, this could be greatly sped up with SSE2/NEON, although rarely a bottleneck.
 	int lowerBound = 0x7FFFFFFF;
@@ -1229,8 +1224,8 @@ void VertexDecoderJitCache::Jit_WeightsFloat() {
 	int j;
 	MOVI2R(scratchReg, dec_->weightoff);
 	for (j = 0; j < dec_->nweights; j++) {
-		ADDI(scratchReg, scratchReg, 4);
 		LWBRX(tempReg1, srcReg, scratchReg);
+		ADDI(scratchReg, scratchReg, 4);
 		STW(tempReg1, dstReg, dec_->decFmt.w0off + j * 4);
 	}
 	while (j & 3) {  // Zero additional weights rounding up to 4.

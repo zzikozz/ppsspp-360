@@ -178,7 +178,9 @@ void CPU_Init() {
 	}
 
 	Memory::Init();
+#ifdef _XBOX
 	Memory::Clear();  // Ensure PSP RAM is zeroed every launch: emuhack ops written by a previous JIT instance must not survive into the next run.
+#endif
 	mipsr4k.Reset();
 
 	host->AttemptLoadSymbolMap();
@@ -211,9 +213,10 @@ void CPU_Init() {
 }
 
 void CPU_Shutdown() {
+#ifdef _XBOX
 	if (currentCPU == NULL)
 		return;
-
+#endif
 	if (g_Config.bAutoSaveSymbolMap) {
 		host->SaveSymbolMap();
 	}
@@ -338,12 +341,18 @@ void PSP_Shutdown() {
 		CPU_WaitStatus(cpuThreadReplyCond, &CPU_IsShutdown);
 		delete cpuThread;
 		cpuThread = 0;
+#ifdef _XBOX
 	}
 	// Always call CPU_Shutdown to clean up pspFileSystem mounts, kernel state,
 	// timing, etc. Previously this was skipped in threaded mode, causing stale
 	// disc0: mounts to persist across game switches — making g_paramSFO retain
 	// the previous game's DISC_ID and causing save state cross-contamination.
 	CPU_Shutdown();
+#else
+	} else {
+		CPU_Shutdown();
+	}
+#endif
 	GPU_Shutdown();
 	host->SetWindowTitle(0);
 }

@@ -1,6 +1,8 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "XboxLauncher.h"
 
+#include "XinputDevice.h"
+
 #include <xtl.h>
 #include <cstdio>
 #include <cstring>
@@ -20,6 +22,7 @@
 #include "UI/ui_atlas.h"
 #include "UI/ui_atlas.cpp"
 #include "Core/SaveState.h"
+#include "Core/Config.h"
 #include "Core/ELF/ParamSFO.h"
 #include "Core/FileSystems/BlockDevices.h"
 #include "Core/FileSystems/ISOFileSystem.h"
@@ -27,229 +30,110 @@
 using namespace DX9;
 
 // ---------------------------------------------------------------------------
-// Minimal self-contained ISO9660 reader (for extracting ICON0.PNG)
-// Only reads plain ISO files; CSO falls back to no icon.
+// Debug logging to game:\debug_log.txt
 // ---------------------------------------------------------------------------
-static const int ISO_SECTOR_SIZE = 2048;
-
-#pragma pack(push, 1)
-struct ISO9660_DirRec {
-	uint8_t  recLen;
-	uint8_t  extAttrLen;
-	uint32_t extentLBA_LE;
-	uint32_t extentLBA_BE;
-	uint32_t extentSize_LE;
-	uint32_t extentSize_BE;
-	uint8_t  recDateTime[7];
-	uint8_t  flags;
-	uint8_t  unitSize;
-	uint8_t  gapSize;
-	uint16_t volSeqNum_LE;
-	uint16_t volSeqNum_BE;
-	uint8_t  nameLen;
-};
-#pragma pack(pop)
-
-static uint32_t readLE32(const uint8_t *p) {
-	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+static FILE *g_debugFile = NULL;
+static void DebugToFile(const char *msg) {
+    if (!g_debugFile)
+        g_debugFile = fopen("game:\\debug_log.txt", "w");
+    if (g_debugFile) {
+        fprintf(g_debugFile, "%s", msg);
+        fflush(g_debugFile);
+    }
 }
 
-// Read a sector from an ISO file
-static bool ISO_ReadSector(FILE *f, uint32_t lba, uint8_t *buf) {
-	if (fseek(f, (long)lba * ISO_SECTOR_SIZE, SEEK_SET) != 0)
-		return false;
-	return fread(buf, 1, ISO_SECTOR_SIZE, f) == ISO_SECTOR_SIZE;
-}
-
-// Find a file by path like "/PSP_GAME/ICON0.PNG" in ISO9660.
-// Returns the LBA and size of the file, or false if not found.
-static bool ISO_FindFile(FILE *f, uint32_t rootLBA, uint32_t rootSize,
-                         const char *path, uint32_t &outLBA, uint32_t &outSize)
-{
-	// Work with mutable copy of path
-	char pathBuf[256];
-	strncpy(pathBuf, path, sizeof(pathBuf) - 1);
-	pathBuf[255] = '\0';
-
-	// Skip leading slash
-	char *p = pathBuf;
-	while (*p == '/') p++;
-
-	// Split into components
-	const char *components[16];
-	int numComponents = 0;
-	while (*p && numComponents < 16) {
-		components[numComponents++] = p;
-		char *slash = strchr(p, '/');
-		if (slash) {
-			*slash = '\0';
-			p = slash + 1;
-		} else {
-			break;
-		}
+// ---------------------------------------------------------------------------
+// Resolve the launcher's main games folder (the top of the browser, where no
+// ".." is shown). By default it's game:\, the mount of wherever the running
+// XBE lives (e.g. hdd1:\Devkit\PPSSPP\), so it already is the app directory
+// and needs no extra API. (XGetProcessInfo/XPROCESSINFO is an original-Xbox
+// API and is not available in the Xbox 360 XDK.)
+// The ini key [General] DefaultGameFolder can override it: a value with no
+// drive colon (like "Games") is resolved relative to game:\, an absolute
+// device path (like "hdd1:\Games") is used as-is. Empty or missing folders
+// fall back to game:\.
+// ---------------------------------------------------------------------------
+static std::string GetGameRoot() {
+	std::string dir = g_Config.sDefaultGameFolder;
+	if (!dir.empty()) {
+		// Normalize forward slashes to backslashes.
+		for (size_t i = 0; i < dir.size(); i++)
+			if (dir[i] == '/') dir[i] = '\\';
+		// A value with no drive colon is relative to game:\.
+		if (dir.find(':') == std::string::npos)
+			dir = "game:\\" + dir;
+		// Trim trailing slashes, then re-add exactly one.
+		while (dir.size() > 1 && dir[dir.size() - 1] == '\\')
+			dir.erase(dir.size() - 1);
+		dir += "\\";
+		// Only trust it if the folder actually exists.
+		if (GetFileAttributes(dir.c_str()) == INVALID_FILE_ATTRIBUTES)
+			dir.clear();
 	}
-
-	if (numComponents == 0)
-		return false;
-
-	uint8_t sector[ISO_SECTOR_SIZE];
-	uint32_t curLBA = rootLBA;
-	uint32_t curSize = rootSize;
-
-	// Traverse path components (all but the last are directories)
-	for (int comp = 0; comp < numComponents; comp++) {
-		bool isLast = (comp == numComponents - 1);
-		const char *name = components[comp];
-		int nameLen = (int)strlen(name);
-		bool isDir = !isLast;
-
-		// Search directory entries
-		uint32_t bytesSearched = 0;
-		while (bytesSearched < curSize) {
-			uint32_t offset = bytesSearched % ISO_SECTOR_SIZE;
-			if (offset == 0) {
-				if (!ISO_ReadSector(f, curLBA + bytesSearched / ISO_SECTOR_SIZE, sector))
-					return false;
-			}
-
-			ISO9660_DirRec *rec = (ISO9660_DirRec *)(sector + offset);
-			if (rec->recLen == 0) {
-				// Move to next sector boundary
-				bytesSearched = ((bytesSearched / ISO_SECTOR_SIZE) + 1) * ISO_SECTOR_SIZE;
-				continue;
-			}
-
-			if (rec->nameLen == 0 && rec->recLen == 1) {
-				// "." entry, skip
-				bytesSearched += rec->recLen;
-				continue;
-			}
-
-			// Get entry name (uppercase in ISO9660)
-			char entryName[256];
-			int copyLen = rec->nameLen;
-			if (copyLen > 255) copyLen = 255;
-			memcpy(entryName, sector + offset + sizeof(ISO9660_DirRec), copyLen);
-			entryName[copyLen] = '\0';
-
-			// Strip ";1" version suffix
-			char *semi = strchr(entryName, ';');
-			if (semi) *semi = '\0';
-
-			bool match = false;
-			if (_stricmp(entryName, name) == 0) {
-				match = true;
-			}
-
-			if (match) {
-				uint32_t fileLBA = readLE32((const uint8_t *)&rec->extentLBA_LE);
-				uint32_t fileSize = readLE32((const uint8_t *)&rec->extentSize_LE);
-
-				if (isDir) {
-					curLBA = fileLBA;
-					curSize = fileSize;
-					break;
-				} else {
-					outLBA = fileLBA;
-					outSize = fileSize;
-					return true;
-				}
-			}
-
-			bytesSearched += rec->recLen;
-		}
-	}
-	return false;
+	if (dir.empty())
+		return "game:\\";
+	return dir;
 }
 
-// Read entire file content from ISO
-static bool ISO_ReadFile(FILE *f, uint32_t lba, uint32_t size, std::vector<uint8_t> &out) {
-	out.resize(size);
-	uint32_t offset = 0;
-	uint8_t sector[ISO_SECTOR_SIZE];
-
-	while (offset < size) {
-		uint32_t sectorIdx = offset / ISO_SECTOR_SIZE;
-		uint32_t sectorOff = offset % ISO_SECTOR_SIZE;
-		if (sectorOff == 0) {
-			if (!ISO_ReadSector(f, lba + sectorIdx, sector))
-				return false;
-		}
-		uint32_t toCopy = ISO_SECTOR_SIZE - sectorOff;
-		if (toCopy > size - offset)
-			toCopy = size - offset;
-		memcpy(&out[offset], sector + sectorOff, toCopy);
-		offset += toCopy;
-	}
-	return true;
-}
-
-// Try to read ICON0.PNG from a PSP ISO file (plain ISO only, not CSO)
+// ---------------------------------------------------------------------------
+// ISO/CSO icon and poster extraction using the block device stack
+// (handles both plain ISO and CSO via constructBlockDevice + ISOFileSystem)
+// ---------------------------------------------------------------------------
+//
+// Try to read ICON0.PNG from a PSP ISO/CSO file
 static bool ISO_ReadIcon(const char *isoPath, std::vector<uint8_t> &outPNG) {
-	// Check if it's a CSO (starts with "CISO") - we can't handle those here
-	FILE *f = fopen(isoPath, "rb");
-	if (!f)
-		return false;
+    BlockDevice *bd = constructBlockDevice(isoPath);
+    if (!bd)
+        return false;
+    SequentialHandleAllocator alloc;
+    ISOFileSystem isoFS(&alloc, bd);
 
-	uint8_t magic[4];
-	if (fread(magic, 1, 4, f) != 4) { fclose(f); return false; }
-	if (memcmp(magic, "CISO", 4) == 0) { fclose(f); return false; } // CSO not supported
-	if (memcmp(magic, "\x00PBP", 4) == 0) { fclose(f); return false; } // PBP not supported
+    PSPFileInfo info = isoFS.GetFileInfo("PSP_GAME/ICON0.PNG");
+    if (!info.exists)
+        return false;
 
-	// Read Primary Volume Descriptor (sector 16)
-	uint8_t pvd[ISO_SECTOR_SIZE];
-	if (!ISO_ReadSector(f, 16, pvd)) { fclose(f); return false; }
+    u8 *iconData = new u8[(size_t)info.size];
+    u32 fd = isoFS.OpenFile("PSP_GAME/ICON0.PNG", FILEACCESS_READ);
+    size_t bytesRead = isoFS.ReadFile(fd, iconData, info.size);
+    isoFS.CloseFile(fd);
 
-	// Verify it's a PVD (type=1, magic="CD001")
-	if (pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0) { fclose(f); return false; }
-
-	// Root directory is at offset 156 in PVD (34-byte directory record)
-	ISO9660_DirRec *rootRec = (ISO9660_DirRec *)(pvd + 156);
-	uint32_t rootLBA = readLE32((const uint8_t *)&rootRec->extentLBA_LE);
-	uint32_t rootSize = readLE32((const uint8_t *)&rootRec->extentSize_LE);
-
-	// Find /PSP_GAME/ICON0.PNG
-	uint32_t iconLBA, iconSize;
-	if (!ISO_FindFile(f, rootLBA, rootSize, "/PSP_GAME/ICON0.PNG", iconLBA, iconSize)) {
-		fclose(f);
-		return false;
-	}
-
-	bool ok = ISO_ReadFile(f, iconLBA, iconSize, outPNG);
-	fclose(f);
-	return ok;
+    bool ok = (bytesRead == (size_t)info.size);
+    if (ok) {
+        outPNG.resize(bytesRead);
+        memcpy(&outPNG[0], iconData, bytesRead);
+    }
+    delete[] iconData;
+    return ok;
 }
 
-// Generic version to read any file from ISO by name
+// Generic version to read any file from ISO/CSO by name
 static bool ISO_ReadFileByName(const char *isoPath, const char *fileName, std::vector<uint8_t> &outData) {
-	FILE *f = fopen(isoPath, "rb");
-	if (!f) return false;
+    BlockDevice *bd = constructBlockDevice(isoPath);
+    if (!bd)
+        return false;
+    SequentialHandleAllocator alloc;
+    ISOFileSystem isoFS(&alloc, bd);
 
-	uint8_t magic[4];
-	if (fread(magic, 1, 4, f) != 4) { fclose(f); return false; }
-	if (memcmp(magic, "CISO", 4) == 0) { fclose(f); return false; }
-	if (memcmp(magic, "\x00PBP", 4) == 0) { fclose(f); return false; }
+    char path[128];
+    sprintf(path, "PSP_GAME/%s", fileName);
+    PSPFileInfo info = isoFS.GetFileInfo(path);
+    if (!info.exists)
+        return false;
 
-	uint8_t pvd[ISO_SECTOR_SIZE];
-	if (!ISO_ReadSector(f, 16, pvd)) { fclose(f); return false; }
-	if (pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0) { fclose(f); return false; }
+    u8 *fileData = new u8[(size_t)info.size];
+    u32 fd = isoFS.OpenFile(path, FILEACCESS_READ);
+    size_t bytesRead = isoFS.ReadFile(fd, fileData, info.size);
+    isoFS.CloseFile(fd);
 
-	ISO9660_DirRec *rootRec = (ISO9660_DirRec *)(pvd + 156);
-	uint32_t rootLBA = readLE32((const uint8_t *)&rootRec->extentLBA_LE);
-	uint32_t rootSize = readLE32((const uint8_t *)&rootRec->extentSize_LE);
-
-	char searchPath[64];
-	sprintf(searchPath, "/PSP_GAME/%s", fileName);
-	uint32_t fileLBA, fileSize;
-	if (!ISO_FindFile(f, rootLBA, rootSize, searchPath, fileLBA, fileSize)) {
-		fclose(f);
-		return false;
-	}
-
-	bool ok = ISO_ReadFile(f, fileLBA, fileSize, outData);
-	fclose(f);
-	return ok;
+    bool ok = (bytesRead == (size_t)info.size);
+    if (ok) {
+        outData.resize(bytesRead);
+        memcpy(&outData[0], fileData, bytesRead);
+    }
+    delete[] fileData;
+    return ok;
 }
+
 
 // Read game title from PARAM.SFO inside the ISO (handles both plain ISO and CSO)
 static std::string ISO_ReadGameTitle(const char *isoPath) {
@@ -537,6 +421,8 @@ XboxLauncher::~XboxLauncher() {
 
 void XboxLauncher::Init() {
 	active_ = true;
+	DebugToFile("=== Init() started ===\n");
+	DebugToFile("Init: setting member vars\n");
 	wantsSettings_ = false;
 	selectedIndex_ = 0;
 	scrollOffset_ = 0;
@@ -548,6 +434,7 @@ void XboxLauncher::Init() {
 	recentGames_.clear();
 	allGames_.clear();
 
+	DebugToFile("Init: clearing caches\n");
 	// Clear caches
 	for (std::map<std::string, IDirect3DTexture9 *>::iterator it = iconCache_.begin();
 	     it != iconCache_.end(); ++it) {
@@ -561,12 +448,16 @@ void XboxLauncher::Init() {
 	posterCache_.clear();
 
 	// Load search dirs from file, then scan later in Render()
+	DebugToFile("Init: load search dirs\n");
 	LoadSearchDirs();
+	DebugToFile("Init: load recent\n");
 	LoadRecent();
+	DebugToFile("Init: recent loaded\n");
 	scanDone_ = false;
 
-	// Start at the game root so the first scan lists game:\
-	currentDir_ = "game:\\";
+	// Start in the configured main games folder (game:\ by default).
+	currentDir_ = GetGameRoot();
+	DebugToFile(("Init: currentDir_ set to [" + currentDir_ + "]\n").c_str());
 
 	// Load assets (fast, no disk scan)
 	unknownTex_ = LoadPNGTexture("game:\\assets\\unknown.png");
@@ -619,11 +510,12 @@ void XboxLauncher::Shutdown() {
 void XboxLauncher::PopulateCurrentDir() {
 	allGames_.clear();
 
-	// Device root — enumerate available storage devices
-	if (currentDir_.empty()) {
-		EnumerateDevices();
-		return;
-	}
+	// The launcher is rooted at the main games folder. There is no
+	// device-root screen, so an empty path just means the main games folder.
+	if (currentDir_.empty())
+		currentDir_ = GetGameRoot();
+
+	DebugToFile(("PopulateCurrentDir: scanning " + currentDir_ + "\n").c_str());
 
 	// "Go up" item, shown at the top when not at the root
 	if (!IsRootDir(currentDir_)) {
@@ -638,10 +530,13 @@ void XboxLauncher::PopulateCurrentDir() {
 
 	WIN32_FIND_DATA fd;
 	char search[MAX_PATH];
-	sprintf(search, "%s*", currentDir_.c_str());
+    sprintf(search, "%s*.*", currentDir_.c_str());
+	DebugToFile(("  search pattern: " + std::string(search) + "\n").c_str());
 	HANDLE hFind = FindFirstFile(search, &fd);
-	if (hFind == INVALID_HANDLE_VALUE)
+	if (hFind == INVALID_HANDLE_VALUE) {
+	DebugToFile("  FindFirstFile failed!\n");
 		return;
+	}
 
 	std::vector<GameEntry> folders;
 	std::vector<GameEntry> files;
@@ -688,8 +583,9 @@ void XboxLauncher::PopulateCurrentDir() {
 }
 
 bool XboxLauncher::IsRootDir(const std::string &dir) {
-	// Empty path is the device root (top level where all storage devices are listed)
-	return dir.empty();
+	// The main games folder is the top level of the browser: it shows games
+	// and subfolders but no ".." entry. Subfolders below it do.
+	return dir.empty() || dir == GetGameRoot();
 }
 
 std::string XboxLauncher::ParentDir(const std::string &dir) {
@@ -702,33 +598,16 @@ std::string XboxLauncher::ParentDir(const std::string &dir) {
 	// Remove trailing slash(es)
 	while (!d.empty() && d[d.size() - 1] == '\\')
 		d.erase(d.size() - 1);
-	// If this is a root device path (e.g. "game:", "hdd1:", "usb0:"), go up to device root
+	// A bare drive path (e.g. "game:", "hdd1:", "usb0:") is a device root:
+	// going "up" lands on the device-root screen that lists every drive.
 	size_t colon = d.find(':');
-	if (colon != std::string::npos && colon == d.size() - 1)
-		return "";
+  if (colon != std::string::npos && colon == d.size() - 1) {
+    return "";
+  }
 	size_t pos = d.find_last_of('\\');
 	if (pos == std::string::npos)
 		return "";
 	return d.substr(0, pos + 1);
-}
-
-void XboxLauncher::EnumerateDevices() {
-	// Check for common Xbox 360 storage device paths
-	const char *prefixes[] = { "hdd1", "usb0", "usb1", "usb2", "usb3", "usb4", "usb5", "usb6", "usb7", "usb8", "usb9" };
-
-	for (int i = 0; i < (int)ARRAYSIZE(prefixes); i++) {
-		char path[MAX_PATH];
-		sprintf(path, "%s:\\", prefixes[i]);
-		if (GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES) {
-			GameEntry entry;
-			entry.path = path;
-			entry.filename = prefixes[i];
-			entry.title = prefixes[i];
-			entry.isDir = true;
-			entry.isGameFile = false;
-			allGames_.push_back(entry);
-		}
-	}
 }
 
 bool XboxLauncher::IsGameFile(const char *name) {
@@ -1287,8 +1166,7 @@ void XboxLauncher::Update() {
 	pollDelay_ = 0;
 
 	XINPUT_STATE state;
-	ZeroMemory(&state, sizeof(state));
-	if (XInputGetState(0, &state) != ERROR_SUCCESS)
+	if (!XboxGetMergedXinputState(state))
 		return;
 
 	DWORD buttons = state.Gamepad.wButtons;
@@ -1414,9 +1292,9 @@ void XboxLauncher::Update() {
 		scrollOffset_ = 0;
 		rightPanelItem_ = 0;
 		focusRegion_ = FOCUS_GAMES;
-		// Entering the Games tab resets the directory browser to the root.
+		// Entering the Games tab resets the directory browser to the main games folder.
 		if (currentTab_ == TAB_GAMES) {
-			currentDir_ = "game:\\";
+			currentDir_ = GetGameRoot();
 			PopulateCurrentDir();
 		}
 		// Recent tab is always grid-based; reset any lingering list mode.
@@ -1758,19 +1636,19 @@ void XboxLauncher::RenderListItem(int gameIdx, float y, bool isSelected) {
 	// Item background
 	DrawRect(x0 - 5, y, x1, y + h, isSelected ? COL_C2 : COL_C0);
 
-	// I_DIR_LINE = folder icon, I_UP_DIRECTORY = up/back arrow for parent ("..").
+	// I_FOLDER = folder icon, I_UP_DIRECTORY = up/back arrow for parent ("..").
 	float textX = x0 + 8;
 	if (entry.isDir) {
 		if (zimTex_) {
-			const AtlasImage &img = ui_atlas.images[(entry.filename == "..") ? I_UP_DIRECTORY : I_DIR_LINE];
+			const AtlasImage &img = ui_atlas.images[(entry.filename == "..") ? I_UP_DIRECTORY : I_FOLDER];
 			float iconSize = h;
 			DrawTextureAtlas(zimTex_, img, x0 + 4, y, iconSize, iconSize);
 			textX = x0 + 4 + iconSize + 12;
 		}
 	} else {
-		IDirect3DTexture9 *cover = GetOrCreatePoster(entry.path);
+		IDirect3DTexture9 *cover = GetOrCreateIcon(entry.path);
 		if (!cover)
-			cover = GetOrCreateIcon(entry.path);
+			cover = GetOrCreatePoster(entry.path);
 		if (!cover)
 			cover = unknownTex_;
 
@@ -1891,18 +1769,33 @@ void XboxLauncher::RenderGridItem(int gameIdx, float x, float y, bool isSelected
 			shadowCol, 1.0f);
 	}
 
-	// I_DIR_LINE = folder icon, I_UP_DIRECTORY = up/back arrow for parent ("..").
 	if (entry.isDir) {
-		if (zimTex_) {
-			const AtlasImage &img = ui_atlas.images[(entry.filename == "..") ? I_UP_DIRECTORY : I_DIR_LINE];
-			float iconW = cw - pad * 2;
-			float iconH = ch - pad * 2;
-			DrawTextureAtlas(zimTex_, img, x + pad, y + pad, iconW, iconH);
+		if (entry.filename == "..") {
+			// Draw the up/back arrow icon (matches list view) instead of "..".
+			if (zimTex_) {
+				const AtlasImage &img = ui_atlas.images[I_UP_DIRECTORY];
+				float iconSize = ch - pad * 2;
+				float iconX = x + (cw - iconSize) / 2;
+				float iconY = y + pad;
+				DrawTextureAtlas(zimTex_, img, iconX, iconY, iconSize, iconSize);
+			} else {
+				int strW = StringWidth("..", SCALE_MED);
+				DrawString("..", (int)(x + (cw - strW) / 2),
+					(int)(y + (ch - FONT_H_SMALL) / 2), SCALE_MED,
+					isSelected ? COL_ITEM_TEXT : COL_ITEM_DIM);
+			}
+		} else {
+			const std::string &title = entry.title.empty() ? entry.filename : entry.title;
+			int strW = StringWidth(title.c_str(), SCALE_MED);
+			int textX = (int)(x + (cw - strW) / 2);
+			int textY = (int)(y + (ch - FONT_H_SMALL) / 2);
+			DrawString(title.c_str(), textX, textY, SCALE_MED,
+				isSelected ? COL_ITEM_TEXT : COL_ITEM_DIM);
 		}
 	} else {
-		IDirect3DTexture9 *icon = GetOrCreatePoster(entry.path);
+		IDirect3DTexture9 *icon = GetOrCreateIcon(entry.path);
 		if (!icon)
-			icon = GetOrCreateIcon(entry.path);
+			icon = GetOrCreatePoster(entry.path);
 		if (!icon)
 			icon = unknownTex_;
 
@@ -2049,7 +1942,7 @@ void XboxLauncher::RenderRightPanel() {
 	DrawString("RT: Grid/List", (int)btnX + 10, (int)hy, SCALE_SMALL, COL_TAB_TEXT);
 	hy += hintLineH;
 
-	DrawString("RT+LT+LSB: In Game Menu", (int)btnX + 10, (int)hy, SCALE_SMALL, COL_TAB_TEXT);
+	DrawString("LT+LSB: In Game Menu", (int)btnX + 10, (int)hy, SCALE_SMALL, COL_TAB_TEXT);
 	hy += hintLineH;
 
 	DrawString("B: Exit", (int)btnX + 10, (int)hy, SCALE_SMALL, COL_TAB_TEXT);
@@ -2368,3 +2261,5 @@ void XboxLauncher::RenderSplash() {
 
 	DrawStringCentered("Loading...", SCREEN_H - SPLASH_LOADING_OFF, SCALE_SMALL, COL_ITEM_TEXT);
 }
+
+

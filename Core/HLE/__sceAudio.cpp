@@ -42,7 +42,6 @@ recursive_mutex mutex_;
 int eventAudioUpdate = -1;
 int eventHostAudioUpdate = -1; 
 int mixFrequency = 44100;
-
 #ifdef _XBOX
 volatile int g_audioDumpTrigger = 0;
 #endif
@@ -62,8 +61,8 @@ static s32 *mixBuffer;
 static int chanQueueMaxSizeFactor;
 static int chanQueueMinSizeFactor;
 
-// underrun crackle. 512*16 = 4 frames of headroom: enough to kill the crackle
-// without the audible start-of-track latency that 512*64 added.
+// TODO: Need to replace this with something lockless. Mutexes in the audio pipeline
+// is bad mojo.
 FixedSizeQueue<s16, 512 * 16> outAudioQueue;
 
 bool __gainAudioQueueLock();
@@ -425,11 +424,11 @@ int __AudioMix(short *outstereo, int numFrames)
 		underrun = (int)(sz1 + sz2) / 2;
 		VERBOSE_LOG(SCEAUDIO, "Audio out buffer UNDERRUN at %i of %i", underrun, numFrames);
 	}
-
 #ifdef _XBOX
 	// TEMP DIAGNOSTIC: capture the PCM sent to XAudio2 into a RAM ring buffer (no I/O in the
 	// audio path), then write it once to game:\audio_dump.raw when sustained audio is detected.
-	// Native endian on Xbox (big-endian s16). Remove after debugging.
+	// Native (big-endian) s16 on the 360 — byte-swap on PC to compare with decode_dump.raw.
+	// Remove after debugging.
 	{
 		static s16 ring[44100 * 15 * 2];
 		static size_t ringPos = 0;
@@ -500,7 +499,6 @@ int __AudioMix(short *outstereo, int numFrames)
 		}
 	}
 #endif
-
 	return underrun >= 0 ? underrun : numFrames;
 }
 
@@ -534,7 +532,11 @@ inline void __releaseAcquiredLock(){
 
 inline void __blockForAudioQueueLock(){
 	if (g_Config.bAtomicAudioLocks){
+#ifdef _XBOX
 		while ((atomicLock_.test_and_set() != 0)){ }
+#else
+		while ((atomicLock_.test_and_set() == 0)){ }
+#endif
 	} else {
 		mutex_.lock();
 	}

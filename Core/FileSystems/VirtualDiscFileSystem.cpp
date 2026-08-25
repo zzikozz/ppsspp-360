@@ -601,11 +601,13 @@ std::vector<PSPFileInfo> VirtualDiscFileSystem::GetDirListing(std::string path)
 	// TODO: Handler files that are virtual might not be listed.
 
 	std::string w32path = GetLocalPath(path) + "\\*.*";
+
 #ifdef NO_UNICODE
 	hFind = FindFirstFile(w32path.c_str(), &findData);
 #else
 	hFind = FindFirstFile(ConvertUTF8ToWString(w32path).c_str(), &findData);
 #endif
+
 	if (hFind == INVALID_HANDLE_VALUE) {
 		return myVector; //the empty list
 	}

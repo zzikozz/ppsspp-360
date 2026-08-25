@@ -19,6 +19,7 @@
 #include "LogManager.h"
 #include "native/input/input_state.h"
 #include "native/base/NativeApp.h"
+#include "native/file/ini_file.h"
 
 #include "Compare.h"
 #include "StubHost.h"
@@ -205,6 +206,190 @@ static int LogCrashAndContinue(unsigned int code, struct _EXCEPTION_POINTERS *ep
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
+static unsigned int FontBlobReadBE32(const unsigned char *p)
+{
+	return (p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+}
+
+// Tuned Xbox defaults, applied to any setting missing from the ini.
+// g_Config.Load() keeps ini values when present, but resets missing keys to
+// the generic desktop defaults - so restore the Xbox-tuned values here.
+static void ApplyConfigDefaults() {
+	IniFile ini;
+	ini.Load("game:\\ppsspp.ini");
+
+	// General
+	if (!ini.Exists("General", "Enable Logging")) g_Config.bEnableLogging = true;
+	if (!ini.Exists("General", "FirstRun")) g_Config.bFirstRun = false;
+	if (!ini.Exists("General", "IgnoreBadMemAccess")) g_Config.bIgnoreBadMemAccess = true;
+	if (!ini.Exists("General", "ReportingHost")) g_Config.sReportHost = "";
+	if (!ini.Exists("General", "AutoSaveSymbolMap")) g_Config.bAutoSaveSymbolMap = false;
+	if (!ini.Exists("General", "NumWorkerThreads")) g_Config.iNumWorkerThreads = 5;
+
+	// CPU
+	if (!ini.Exists("CPU", "Jit")) g_Config.bJit = true;
+	if (!ini.Exists("CPU", "SeparateCPUThread")) g_Config.bSeparateCPUThread = true;
+	if (!ini.Exists("CPU", "SeparateIOThread")) g_Config.bSeparateIOThread = true;
+	if (!ini.Exists("CPU", "FastMemoryAccess")) g_Config.bFastMemory = true;
+	if (!ini.Exists("CPU", "CPUSpeed")) g_Config.iLockedCPUSpeed = 111;
+
+	// Graphics - all HW
+	if (!ini.Exists("Graphics", "ShowFPSCounter")) g_Config.iShowFPSCounter = true;
+	if (!ini.Exists("Graphics", "SoftwareRendering")) g_Config.bSoftwareRendering = false;
+	if (!ini.Exists("Graphics", "VertexCache")) g_Config.bVertexCache = false;
+	if (!ini.Exists("Graphics", "TextureFiltering")) g_Config.iTexFiltering = 1;
+	if (!ini.Exists("Graphics", "InternalResolution")) g_Config.iInternalResolution = 0;
+	if (!ini.Exists("Graphics", "AnisotropyLevel")) g_Config.iAnisotropyLevel = 8;
+	if (!ini.Exists("Graphics", "MipMap")) g_Config.bMipMap = false;
+	if (!ini.Exists("Graphics", "TexDeposterize")) g_Config.bTexDeposterize = false;
+	if (!ini.Exists("Graphics", "TexScalingLevel")) g_Config.iTexScalingLevel = 0;
+	if (!ini.Exists("Graphics", "TexScalingType")) g_Config.iTexScalingType = 0;
+	if (!ini.Exists("Graphics", "VSyncInterval")) g_Config.bVSync = false;
+	if (!ini.Exists("Graphics", "DisableStencilTest")) g_Config.bDisableStencilTest = false;
+	if (!ini.Exists("Graphics", "AlwaysDepthWrite")) g_Config.bAlwaysDepthWrite = false;
+	if (!ini.Exists("Graphics", "TimerHack")) g_Config.bTimerHack = true;
+	if (!ini.Exists("Graphics", "LowQualitySplineBezier")) g_Config.bLowQualitySplineBezier = false;
+	if (!ini.Exists("Graphics", "PostShader")) g_Config.sPostShaderName = "Off";
+	if (!ini.Exists("Graphics", "PartialStretch")) g_Config.bPartialStretch = false;
+	if (!ini.Exists("Graphics", "StretchToDisplay")) g_Config.bStretchToDisplay = false;
+	if (!ini.Exists("Graphics", "TrueColor")) g_Config.bTrueColor = true;
+	if (!ini.Exists("Graphics", "FrameSkip")) g_Config.iFrameSkip = 0;
+	if (!ini.Exists("Graphics", "FrameSkipUnthrottle")) g_Config.bFrameSkipUnthrottle = true;
+	if (!ini.Exists("Graphics", "FrameRate")) g_Config.iFpsLimit = 60;
+	if (!ini.Exists("Graphics", "ForceMaxEmulatedFPS")) g_Config.iForceMaxEmulatedFPS = 60;
+
+	// Sound
+	if (!ini.Exists("Sound", "VolumeBGM")) g_Config.iBGMVolume = 7;
+	if (!ini.Exists("Sound", "VolumeSFX")) g_Config.iSFXVolume = 7;
+
+	// SystemParam
+	if (!ini.Exists("SystemParam", "NickName")) g_Config.sNickName = "shadow";
+	if (!ini.Exists("SystemParam", "Language")) g_Config.iLanguage = PSP_SYSTEMPARAM_LANGUAGE_ENGLISH;
+	if (!ini.Exists("SystemParam", "TimeFormat")) g_Config.iTimeFormat = PSP_SYSTEMPARAM_TIME_FORMAT_24HR;
+	if (!ini.Exists("SystemParam", "DateFormat")) g_Config.iDateFormat = PSP_SYSTEMPARAM_DATE_FORMAT_DDMMYYYY;
+	if (!ini.Exists("SystemParam", "TimeZone")) g_Config.iTimeZone = 60;
+	if (!ini.Exists("SystemParam", "ButtonPreference")) g_Config.iButtonPreference = PSP_SYSTEMPARAM_BUTTON_CROSS;
+	if (!ini.Exists("SystemParam", "LockParentalLevel")) g_Config.iLockParentalLevel = 9;
+	if (!ini.Exists("SystemParam", "EncryptSave")) g_Config.bEncryptSave = true;
+}
+
+// The build appends the 18 PGF fonts to the end of the xex (see append_fonts.ps1).
+// On first boot we extract them into game:\flash0\font\ so sceFont can find them.
+// Blob layout (all big-endian, see append_fonts.ps1):
+//   [font data...][entries table (name[16], u32 off, u32 size) * count][footer]
+//   footer (20 bytes): u32 version, u32 count, u32 totalSize, u32 tableSize, u32 magic("PGFB")
+static void InstallBundledFonts()
+{
+	static const char *selfPaths[] = {
+		"game:\\PPSSPP360.xex",
+		"game:\\PPSSPP\\PPSSPP360.xex",
+		"d:\\PPSSPP360.xex",
+	};
+
+	FILE *xex = NULL;
+	for (unsigned int i = 0; i < sizeof(selfPaths) / sizeof(selfPaths[0]); i++) {
+		xex = fopen(selfPaths[i], "rb");
+		if (xex)
+			break;
+	}
+	if (!xex) {
+		NOTICE_LOG(LOADER, "InstallBundledFonts: cannot open own xex to read bundled fonts");
+		return;
+	}
+
+	fseek(xex, 0, SEEK_END);
+	long fileSize = ftell(xex);
+	if (fileSize < 20) {
+		fclose(xex);
+		return;
+	}
+
+	unsigned char footer[20];
+	fseek(xex, fileSize - 20, SEEK_SET);
+	if (fread(footer, 1, 20, xex) != 20) {
+		fclose(xex);
+		return;
+	}
+
+	unsigned int version   = FontBlobReadBE32(footer + 0);
+	unsigned int count     = FontBlobReadBE32(footer + 4);
+	unsigned int totalSize = FontBlobReadBE32(footer + 8);
+	unsigned int tableSize = FontBlobReadBE32(footer + 12);
+	unsigned int magic     = FontBlobReadBE32(footer + 16);
+
+	if (magic != 0x50474642 || version != 1 || count == 0 || count > 64) {
+		fclose(xex);
+		NOTICE_LOG(LOADER, "InstallBundledFonts: no bundled font blob (magic=%08X version=%u)", magic, version);
+		return;
+	}
+	if (totalSize > (unsigned int)fileSize || tableSize > totalSize) {
+		fclose(xex);
+		return;
+	}
+
+	long blobStart    = fileSize - (long)totalSize;
+	long entriesStart = fileSize - 20 - (long)tableSize;
+
+	CreateDirectoryA("game:\\flash0", NULL);
+	CreateDirectoryA("game:\\flash0\\font", NULL);
+
+	int installed = 0;
+	for (unsigned int i = 0; i < count; i++) {
+		unsigned char entry[24];
+		if (fseek(xex, entriesStart + i * 24, SEEK_SET) != 0)
+			break;
+		if (fread(entry, 1, 24, xex) != 24)
+			break;
+
+		char name[17];
+		memcpy(name, entry, 16);
+		name[16] = 0;
+
+		unsigned int off = FontBlobReadBE32(entry + 16);
+		unsigned int sz  = FontBlobReadBE32(entry + 20);
+
+		if (off > totalSize || sz > totalSize || off + sz > totalSize - tableSize - 20) {
+			NOTICE_LOG(LOADER, "InstallBundledFonts: bad range for %s (off=%u size=%u)", name, off, sz);
+			continue;
+		}
+
+		std::string dst = std::string("game:\\flash0\\font\\") + name;
+
+		FILE *probe = fopen(dst.c_str(), "rb");
+		if (probe) {
+			fclose(probe); // already installed
+			continue;
+		}
+
+		FILE *out = fopen(dst.c_str(), "wb");
+		if (!out) {
+			NOTICE_LOG(LOADER, "InstallBundledFonts: cannot create %s", dst.c_str());
+			continue;
+		}
+
+		fseek(xex, blobStart + off, SEEK_SET);
+		unsigned char buf[16384];
+		unsigned int remaining = sz;
+		bool ok = true;
+		while (remaining > 0) {
+			unsigned int chunk = remaining > sizeof(buf) ? (unsigned int)sizeof(buf) : remaining;
+			if (fread(buf, 1, chunk, xex) != chunk) { ok = false; break; }
+			if (fwrite(buf, 1, chunk, out) != chunk) { ok = false; break; }
+			remaining -= chunk;
+		}
+		fclose(out);
+		if (ok) {
+			installed++;
+			NOTICE_LOG(LOADER, "Installed bundled font %s (%u bytes)", name, sz);
+		} else {
+			DeleteFileA(dst.c_str()); // drop any partial write so it is retried next boot
+			NOTICE_LOG(LOADER, "InstallBundledFonts: failed writing %s", dst.c_str());
+		}
+	}
+	fclose(xex);
+	NOTICE_LOG(LOADER, "InstallBundledFonts: %d fonts installed, %d already present", installed, (int)count - installed);
+}
+
 int main(int argc, const char* argv[])
 {
 	bool fullLog = true;
@@ -241,45 +426,32 @@ int main(int argc, const char* argv[])
 	LogManager::Init();
 	LogManager::GetInstance()->ChangeFileLog("game:\\ppsspp_log.txt");
 
-	// Load config first so the launcher can use saved settings
-	g_Config.Load("game:\\ppsspp.ini", "game:\\controls.ini");
-
+	// Paths
 	g_Config.memCardDirectory = "game:\\memstick\\";
 	g_Config.flash0Directory = "game:\\flash0\\";
-	g_Config.bEnableLogging = true;
-	g_Config.bEnableSound = true;
-	g_Config.bLowLatencyAudio = true;
-	g_Config.bFirstRun = false;
-	g_Config.bIgnoreBadMemAccess = true;
-	g_Config.bFastMemory = true;
-	g_Config.sReportHost = "";
-	g_Config.bAutoSaveSymbolMap = false;
-	g_Config.iRenderingMode = 0;
-	g_Config.bHardwareTransform = true;
-	g_Config.iAnisotropyLevel = 8;
-	g_Config.bVertexCache = false;
-	g_Config.bTrueColor = true;
-	g_Config.iLanguage = PSP_SYSTEMPARAM_LANGUAGE_ENGLISH;
-	g_Config.iTimeFormat = PSP_SYSTEMPARAM_TIME_FORMAT_24HR;
-	g_Config.bEncryptSave = true;
-	g_Config.sNickName = "shadow";
-	g_Config.iTimeZone = 60;
-	g_Config.iDateFormat = PSP_SYSTEMPARAM_DATE_FORMAT_DDMMYYYY;
-	g_Config.iButtonPreference = PSP_SYSTEMPARAM_BUTTON_CROSS;
-	g_Config.iLockParentalLevel = 9;
-	g_Config.iShowFPSCounter = true;
-	g_Config.bSeparateCPUThread = true;
-	g_Config.bSeparateIOThread = true;
-	g_Config.iTexScalingLevel = 0;
-	g_Config.iTexScalingType = 0;
-	g_Config.iNumWorkerThreads = 5;
-	g_Config.iFpsLimit = 60;
-	g_Config.iForceMaxEmulatedFPS = 60;
-	g_Config.iFrameSkip = 0;
-	g_Config.iLockedCPUSpeed = 111;
 
-	// Save after applying Xbox defaults (user can edit via FTP)
+	// Config ini - load user settings from game:\ppsspp.ini (created on first save).
+	g_Config.SetDefaultPath("game:\\");
+	g_Config.Load();
+
+	// Apply the tuned Xbox defaults to anything the ini does not specify.
+	ApplyConfigDefaults();
+
+	// Settings that are always fixed on Xbox, regardless of the ini:
+	g_Config.bEnableSound = true;
+	g_Config.bLowLatencyAudio = false;
+	g_Config.iRenderingMode = 0;  // 0 = non-buffered, 1 = buffered (see Config.h)
+	g_Config.bHardwareTransform = true;
+	g_Config.bSoftwareSkinning = false;
+	g_Config.bFrameSkipUnthrottle = true;  // Fast-forward: skip 7/8 renders while unthrottled
+	g_Config.bSeparateCPUThread = true;    // Offload emu to a dedicated thread (reference build)
+	g_Config.bSeparateIOThread = true;     // Offload async I/O to a dedicated thread (reference build)
+
+	// If no ini exists yet, create it now with all the current defaults so it
+	// is present and editable immediately (also done on shutdown via Save()).
 	g_Config.Save();
+
+	InstallBundledFonts();
 
 	// ---------------------------------------------------------------
 	// Game launcher + PSP emulation (PSP restarted on re-select)
@@ -400,13 +572,14 @@ int main(int argc, const char* argv[])
 			ZeroMemory(&igmState, sizeof(igmState));
 			while (coreState == CORE_RUNNING)
 			{
-				XInputGetState(0, &igmState);
+				XboxGetMergedXinputState(igmState);
 				DWORD igmButtons = igmState.Gamepad.wButtons;
 				BYTE igmLT = igmState.Gamepad.bLeftTrigger;
 				BYTE igmRT = igmState.Gamepad.bRightTrigger;
 
+				// In-game menu: LSB (left stick button) + LT.
 				bool comboHeld = (igmButtons & XINPUT_GAMEPAD_LEFT_THUMB)
-					&& igmLT > XINPUT_GAMEPAD_TRIGGER_THRESHOLD && igmRT > XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
+					&& igmLT > XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
 
 				static bool comboPrev = false;
 				bool comboPressed = comboHeld && !comboPrev;
@@ -416,10 +589,10 @@ int main(int argc, const char* argv[])
 					launcher.SetInGameMenuActive(true);
 				}
 
-				// Fast forward: RB + RT, matching PPSSPP's fast-forward.
+				// Fast forward: LT + RT, matching PPSSPP's fast-forward.
 				// Unthrottling the emulator (which DoFrameTiming respects) makes
 				// it run as fast as the CPU can go, and only while held.
-				bool ffHeld = (igmButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER)
+				bool ffHeld = igmLT > XINPUT_GAMEPAD_TRIGGER_THRESHOLD
 					&& igmRT > XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
 				PSP_CoreParameter().unthrottle = ffHeld;
 
@@ -472,9 +645,10 @@ int main(int argc, const char* argv[])
 					if (coreState == CORE_NEXTFRAME) {
 						coreState = CORE_RUNNING;
 
-					XboxFpsOverlay::DrawFpsOverlay();
-					launcher.RenderToast();
-					xbhost->EndFrame();
+						if (g_Config.iShowFPSCounter)
+							XboxFpsOverlay::DrawFpsOverlay();
+						launcher.RenderToast();
+						xbhost->EndFrame();
 						xbhost->SwapBuffers();
 						xbhost->BeginFrame();
 					}
@@ -517,6 +691,9 @@ int main(int argc, const char* argv[])
 	delete host;
 	host = NULL;
 	xbhost = NULL;
+
+	// Save settings back to game:\ppsspp.ini
+	g_Config.Save();
 
 	launcher.Shutdown();
 	return 0;

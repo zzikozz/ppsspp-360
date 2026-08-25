@@ -6,6 +6,9 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#ifdef _XBOX
+#include <cstddef>
+#endif
 
 #include "HLE.h"
 #include "../MIPS/MIPS.h"
@@ -208,6 +211,11 @@ private:
 
 	void Init(const u8 *data, size_t dataSize, const FontRegistryEntry &entry) {
 		pgf_.ReadPtr(data, dataSize);
+#ifdef _XBOX
+		INFO_LOG(SCEFONT, "Parsed font %s: rev=%d charMapLen=%d charPtrLen=%d shadowMapLen=%d firstGlyph=%d",
+			entry.fileName, (int)pgf_.header.revision, (int)pgf_.header.charMapLength,
+			(int)pgf_.header.charPointerLength, (int)pgf_.header.shadowMapLength, (int)pgf_.header.firstGlyph);
+#endif
 		style_.fontH = entry.hSize / 64.f;
 		style_.fontV = entry.vSize / 64.f;
 		style_.fontHRes = entry.hResolution / 64.f;
@@ -798,7 +806,11 @@ int sceFontGetFontInfo(u32 fontHandle, u32 fontInfoPtr) {
 		return ERROR_FONT_INVALID_PARAMETER;
 	}
 
+#ifdef _XBOX
+	INFO_LOG(SCEFONT, "sceFontGetFontInfo(%x, %x)", fontHandle, fontInfoPtr);
+#else
 	DEBUG_LOG(SCEFONT, "sceFontGetFontInfo(%x, %x)", fontHandle, fontInfoPtr);
+#endif
 	auto fi = Memory::GetStruct<PGFFontInfo>(fontInfoPtr);
 	font->GetPGF()->GetFontInfo(fi);
 	fi->fontStyle = font->GetFont()->GetFontStyle();
@@ -825,7 +837,11 @@ int sceFontGetCharInfo(u32 fontHandle, u32 charCode, u32 charInfoPtr) {
 		return ERROR_FONT_INVALID_PARAMETER;
 	}
 
+#ifdef _XBOX
+	INFO_LOG(SCEFONT, "sceFontGetCharInfo(%08x, %i, %08x)", fontHandle, charCode, charInfoPtr);
+#else
 	DEBUG_LOG(SCEFONT, "sceFontGetCharInfo(%08x, %i, %08x)", fontHandle, charCode, charInfoPtr);
+#endif
 	auto fontLib = font->GetFontLib();
 	int altCharCode = fontLib == NULL ? -1 : fontLib->GetAltCharCode();
 	auto charInfo = Memory::GetStruct<PGFCharInfo>(charInfoPtr);
@@ -876,8 +892,24 @@ int sceFontGetCharGlyphImage(u32 fontHandle, u32 charCode, u32 glyphImagePtr) {
 		return ERROR_FONT_INVALID_PARAMETER;
 	}
 
+#ifdef _XBOX
+	auto glyph = Memory::GetStruct<const GlyphImage>(glyphImagePtr);
+	{
+		static int glyphDiagCount = 0;
+		if (glyphDiagCount < 24) {
+			glyphDiagCount++;
+			const u8 *gb = (const u8*)glyph;
+			INFO_LOG(SCEFONT, "GLYPH_RAW(img=%08x sizeof=%d off pix=%u x=%u y=%u w=%u h=%u bpl=%u ptr=%u) bytes: %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x",
+				glyphImagePtr, (int)sizeof(GlyphImage),
+				(unsigned)offsetof(GlyphImage, pixelFormat), (unsigned)offsetof(GlyphImage, xPos64), (unsigned)offsetof(GlyphImage, yPos64), (unsigned)offsetof(GlyphImage, bufWidth), (unsigned)offsetof(GlyphImage, bufHeight), (unsigned)offsetof(GlyphImage, bytesPerLine), (unsigned)offsetof(GlyphImage, bufferPtr),
+				gb[0],gb[1],gb[2],gb[3], gb[4],gb[5],gb[6],gb[7], gb[8],gb[9],gb[10],gb[11], gb[12],gb[13],gb[14],gb[15], gb[16],gb[17],gb[18],gb[19], gb[20],gb[21],gb[22],gb[23]);
+		}
+	}
+	INFO_LOG(SCEFONT, "sceFontGetCharGlyphImage(font=%08x code=%08x img=%08x fmt=%d x=%d y=%d bufW=%d bufH=%d bpl=%d buf=%08x)", fontHandle, charCode, glyphImagePtr, (u32)glyph->pixelFormat, glyph->xPos64 >> 6, glyph->yPos64 >> 6, glyph->bufWidth, glyph->bufHeight, glyph->bytesPerLine, glyph->bufferPtr);
+#else
 	DEBUG_LOG(SCEFONT, "sceFontGetCharGlyphImage(%x, %x, %x)", fontHandle, charCode, glyphImagePtr);
 	auto glyph = Memory::GetStruct<const GlyphImage>(glyphImagePtr);
+#endif
 	int altCharCode = font->GetFontLib()->GetAltCharCode();
 	font->GetPGF()->DrawCharacter(glyph, 0, 0, 8192, 8192, charCode, altCharCode, FONT_PGF_CHARGLYPH);
 	return 0;
@@ -894,8 +926,23 @@ int sceFontGetCharGlyphImage_Clip(u32 fontHandle, u32 charCode, u32 glyphImagePt
 		return ERROR_FONT_INVALID_PARAMETER;
 	}
 
+#ifdef _XBOX
+	auto glyph = Memory::GetStruct<const GlyphImage>(glyphImagePtr);
+	{
+		static int glyphClipDiagCount = 0;
+		if (glyphClipDiagCount < 24) {
+			glyphClipDiagCount++;
+			const u8 *gb = (const u8*)glyph;
+			INFO_LOG(SCEFONT, "GLYPH_RAW_CLIP(img=%08x) bytes: %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x",
+				glyphImagePtr,
+				gb[0],gb[1],gb[2],gb[3], gb[4],gb[5],gb[6],gb[7], gb[8],gb[9],gb[10],gb[11], gb[12],gb[13],gb[14],gb[15], gb[16],gb[17],gb[18],gb[19], gb[20],gb[21],gb[22],gb[23]);
+		}
+	}
+	INFO_LOG(SCEFONT, "sceFontGetCharGlyphImage_Clip(font=%08x code=%08x img=%08x clip=%d,%d %dx%d fmt=%d buf=%08x)", fontHandle, charCode, glyphImagePtr, clipXPos, clipYPos, clipWidth, clipHeight, (u32)glyph->pixelFormat, glyph->bufferPtr);
+#else
 	INFO_LOG(SCEFONT, "sceFontGetCharGlyphImage_Clip(%08x, %i, %08x, %i, %i, %i, %i)", fontHandle, charCode, glyphImagePtr, clipXPos, clipYPos, clipWidth, clipHeight);
 	auto glyph = Memory::GetStruct<const GlyphImage>(glyphImagePtr);
+#endif
 	int altCharCode = font->GetFontLib()->GetAltCharCode();
 	font->GetPGF()->DrawCharacter(glyph, clipXPos, clipYPos, clipXPos + clipWidth, clipYPos + clipHeight, charCode, altCharCode, FONT_PGF_CHARGLYPH);
 	return 0;

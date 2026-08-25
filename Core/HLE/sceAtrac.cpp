@@ -24,7 +24,6 @@
 #include "Core/HW/MediaEngine.h"
 #include "Core/HW/BufferQueue.h"
 #include "Common/ChunkFile.h"
-
 #ifdef _XBOX
 // TEMP DIAGNOSTIC: rotating ring of raw decode output (pre-volume, native BE s16),
 // the last 15s. Dumped to game:\decode_dump.raw when the shared g_audioDumpTrigger
@@ -700,6 +699,8 @@ u32 sceAtracDecodeData(int atracID, u32 outAddr, u32 numSamplesAddr, u32 finishF
 	int remains = 0;
 	int ret = _AtracDecodeData(atracID, Memory::GetPointer(outAddr), &numSamples, &finish, &remains);
 #ifdef _XBOX
+	// ffmpeg's swr outputs native (big-endian) s16; convert to PSP little-endian
+	// in RAM. The enqueue path (s16_le) converts back to native for XAudio2.
 	if (ret == 0) {
 		Atrac *atrac = getAtrac(atracID);
 		if (atrac && numSamples > 0) {
@@ -1838,9 +1839,9 @@ int sceAtracLowLevelDecode(int atracID, u32 sourceAddr, u32 sourceBytesConsumedA
 					}
 					__AdjustBGMVolume((s16 *)out, numSamples * atrac->atracOutputChannels);
 #ifdef _XBOX
-					int totalSamples = numSamples * atrac->atracOutputChannels;
-					for (int i = 0; i < totalSamples; i++) {
-						((uint16 *)out)[i] = bswap16(((uint16 *)out)[i]);
+					// ffmpeg's swr outputs native (big-endian) s16; convert to PSP little-endian.
+					for (int i = 0; i < numSamples * atrac->atracOutputChannels; i++) {
+						((u16 *)out)[i] = bswap16(((u16 *)out)[i]);
 					}
 #endif
 				}

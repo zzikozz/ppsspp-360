@@ -33,7 +33,11 @@ public:
 	~SimpleAT3();
 
 	bool Decode(void* inbuf, int inbytes, uint8_t *outbuf, int *outbytes);
+#ifdef _XBOX
 	bool IsOK() const { return codec_ != 0 && codecCtx_ != 0 && swrCtx_ != 0; }
+#else
+	bool IsOK() const { return codec_ != 0; }
+#endif
 
 private:
 	AVFrame *frame_;
@@ -48,8 +52,10 @@ SimpleAT3::SimpleAT3()
 		swrCtx_(0) {
 	frame_ = avcodec_alloc_frame();
 
+#ifdef _XBOX
 	codec_ = avcodec_find_decoder(AV_CODEC_ID_ATRAC3P);
 	if (!codec_) {
+		WARN_LOG(ME, "ATRAC3+ decoder not available in FFMPEG, falling back to ATRAC3.");
 		codec_ = avcodec_find_decoder(AV_CODEC_ID_ATRAC3);
 	}
 	if (!codec_) {
@@ -68,30 +74,62 @@ SimpleAT3::SimpleAT3()
 	codecCtx_->sample_rate = 44100;
 	codecCtx_->block_align = 384;
 
-	// Use RM-format extradata (10 bytes). This tells ffmpeg the stream is
-	// scrambled (byte-reversed) and sets the correct coding mode, so
-	// atrac3.c handles the reversal internally via decode_bytes().
-	codecCtx_->extradata_size = 10;
-	codecCtx_->extradata = (uint8_t *)av_mallocz(10 + FF_INPUT_BUFFER_PADDING_SIZE);
-	if (codecCtx_->extradata) {
-		uint8_t *e = codecCtx_->extradata;
-		// version=4 (big-endian u32)
-		e[0] = 0x00; e[1] = 0x00; e[2] = 0x00; e[3] = 0x04;
-		// samples_per_frame=4 (big-endian u16) - 2048 samples
-		e[4] = 0x00; e[5] = 0x04;
-		// delay=2304 (big-endian u16)
-		e[6] = 0x08; e[7] = 0x8E;
-		// coding_mode=1 -> JOINT_STEREO (big-endian u16)
-		e[8] = 0x00; e[9] = 0x01;
+	// ATRAC3PLUS needs no extradata, but ATRAC3 does. For ATRAC3 use the
+	// RM-format extradata (10 bytes): it tells ffmpeg the stream is scrambled
+	// (byte-reversed) and sets the coding mode, so atrac3.c handles the byte
+	// reversal internally via decode_bytes(). The values must pass the checks
+	// in atrac3_decode_init(): samples_per_frame 1024/2048, delay 0x88E, and
+	// coding_mode 0x2 (STEREO) or 0x12 (JOINT_STEREO).
+	if (codec_->id == AV_CODEC_ID_ATRAC3) {
+		codecCtx_->extradata_size = 10;
+		codecCtx_->extradata = (uint8_t *)av_mallocz(10 + FF_INPUT_BUFFER_PADDING_SIZE);
+		if (codecCtx_->extradata) {
+			uint8_t *e = codecCtx_->extradata;
+			// version=4 (big-endian u32)
+			e[0] = 0x00; e[1] = 0x00; e[2] = 0x00; e[3] = 0x04;
+			// samples_per_frame=2048 (big-endian u16) - 1024 samples/channel
+			e[4] = 0x08; e[5] = 0x00;
+			// delay=2304 (big-endian u16)
+			e[6] = 0x08; e[7] = 0x8E;
+			// coding_mode=0x12 -> JOINT_STEREO (big-endian u16)
+			e[8] = 0x00; e[9] = 0x12;
+		}
 	}
 
 	AVDictionary *opts = 0;
 	if (avcodec_open2(codecCtx_, codec_, &opts) < 0) {
-		ERROR_LOG(ME, "Failed to open codec (channels=%d, sample_rate=%d, block_align=%d)", codecCtx_->channels, codecCtx_->sample_rate, codecCtx_->block_align);
+		ERROR_LOG(ME, "Failed to open codec (codec_id=%d, channels=%d, sample_rate=%d, block_align=%d)", codec_->id, codecCtx_->channels, codecCtx_->sample_rate, codecCtx_->block_align);
 		return;
 	}
 
 	av_dict_free(&opts);
+#else
+	codec_ = avcodec_find_decoder(AV_CODEC_ID_ATRAC3P);
+	if (!codec_) {
+		// Eh, we shouldn't even have managed to compile. But meh.
+		ERROR_LOG(ME, "This version of FFMPEG does not support AV_CODEC_ID_ATRAC3P (Atrac3+). Update your submodule.");
+		return;
+	}
+
+	codecCtx_ = avcodec_alloc_context3(codec_);
+	if (!codecCtx_) {
+		ERROR_LOG(ME, "Failed to allocate a codec context");
+		return;
+	}
+
+	codecCtx_->channels = 2;
+	codecCtx_->channel_layout = AV_CH_LAYOUT_STEREO;
+
+	AVDictionary *opts = 0;
+	av_dict_set(&opts, "channels", "2", 0);
+	av_dict_set(&opts, "sample_rate", "44100", 0);
+	if (avcodec_open2(codecCtx_, codec_, &opts) < 0) {
+		ERROR_LOG(ME, "Failed to open codec");
+		return;
+	}
+
+	av_dict_free(&opts);
+#endif
 
 	// Initializing the sample rate convert. We only really use it to convert float output
 	// into int.
@@ -121,11 +159,16 @@ SimpleAT3::SimpleAT3()
 SimpleAT3::~SimpleAT3() {
 	if (frame_)
 		avcodec_free_frame(&frame_);
+#ifdef _XBOX
 	if (codecCtx_) {
 		if (codecCtx_->extradata)
 			av_free(codecCtx_->extradata);
 		avcodec_close(codecCtx_);
 	}
+#else
+	if (codecCtx_)
+		avcodec_close(codecCtx_);
+#endif
 	codecCtx_ = 0;
 	codec_ = 0;
 	if (swrCtx_)
@@ -135,19 +178,33 @@ SimpleAT3::~SimpleAT3() {
 // Input is a single Atrac3+ packet.
 bool SimpleAT3::Decode(void* inbuf, int inbytes, uint8_t *outbuf, int *outbytes) {
 #ifdef USE_FFMPEG
+#ifdef _XBOX
 	*outbytes = 0;
 
 	AVPacket packet = {0};
 	av_init_packet(&packet);
 	packet.data = static_cast<uint8_t *>(inbuf);
 	packet.size = inbytes;
+#else
+	AVPacket packet = {0};
+	av_init_packet(&packet);
+	packet.data = static_cast<uint8_t *>(inbuf);
+	packet.size = inbytes;
+
+	*outbytes = 0;
+#endif
 
 	int got_frame = 0;
 	avcodec_get_frame_defaults(frame_);
 
 	int len = avcodec_decode_audio4(codecCtx_, frame_, &got_frame, &packet);
 	if (len < 0) {
+#ifdef _XBOX
 		ERROR_LOG(ME, "Error decoding Atrac3 frame");
+#else
+		ERROR_LOG(ME, "Error decoding Atrac3+ frame");
+		// TODO: cleanup
+#endif
 		return false;
 	}
 
@@ -164,14 +221,16 @@ bool SimpleAT3::Decode(void* inbuf, int inbytes, uint8_t *outbuf, int *outbytes)
 			return false;
 		}
 		// We always convert to stereo.
+#ifdef _XBOX
 		int totalSamples = swrRet * 2;
 		__AdjustBGMVolume((s16 *)outbuf, totalSamples);
-#ifdef _XBOX
 		for (int i = 0; i < totalSamples; i++) {
 			((uint16 *)outbuf)[i] = bswap16(((uint16 *)outbuf)[i]);
 		}
-#endif
 		*outbytes = swrRet * 2 * sizeof(s16);
+#else
+		__AdjustBGMVolume((s16 *)outbuf, numSamples * 2);
+#endif
 	}
 
 	return true;

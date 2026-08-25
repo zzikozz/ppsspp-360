@@ -72,6 +72,7 @@ public:
 	std::string sReportHost;
 	std::vector<std::string> recentIsos;
 	std::string sLanguageIni;
+	std::string sDefaultGameFolder; // Launcher's main games folder, relative to game:\ or absolute (Xbox)
 
 
 	// GFX

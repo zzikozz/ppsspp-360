@@ -67,7 +67,6 @@ private:
 	void ScanRecent();
 	void ScanDirs();
 	void PopulateCurrentDir();
-	void EnumerateDevices();
 	bool IsRootDir(const std::string &dir);
 	std::string ParentDir(const std::string &dir);
 	static bool IsGameFile(const char *name);

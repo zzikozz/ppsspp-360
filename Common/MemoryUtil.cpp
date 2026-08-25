@@ -63,7 +63,6 @@ void ResetExecutableMemory(void* ptr)
 extern "C" void* balloc( size_t size );
 extern "C" void bfree( void* ptr );
 #endif
-
 // This is purposely not a full wrapper for virtualalloc/mmap, but it
 // provides exactly the primitive operations that PPSSPP needs.
 
@@ -229,3 +228,4 @@ void UnWriteProtectMemory(void* ptr, size_t size, bool allowExecute)
 	mprotect(ptr, size, allowExecute ? (PROT_READ | PROT_WRITE | PROT_EXEC) : PROT_WRITE | PROT_READ);
 #endif
 }
+

@@ -85,7 +85,9 @@ public:
 		return *this;
 	}
 
+#ifdef _XBOX
 	operator unsigned long() const { return (unsigned long)swap(); }	
+#endif
 	operator long() const { return (long)swap(); }	
 	operator s8() const { return (s8)swap(); }
 	operator u8() const { return (u8)swap(); }

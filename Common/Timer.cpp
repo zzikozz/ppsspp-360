@@ -38,16 +38,16 @@ u32 Timer::GetTimeMs()
 #ifdef _XBOX
 		return GetTickCount();
 #elif defined(_WIN32)
-        return timeGetTime();
+	return timeGetTime();
 #elif defined(BLACKBERRY)
-        struct timespec time;
-        clock_gettime(CLOCK_MONOTONIC, &time);
-        return (u32)(time.tv_sec * 1000 + time.tv_nsec / 1000000);
+	struct timespec time;
+	clock_gettime(CLOCK_MONOTONIC, &time);
+	return (u32)(time.tv_sec * 1000 + time.tv_nsec / 1000000);
 #else
-        // REALTIME is probably not a good idea for measuring updates.
-        struct timeval t;
-        (void)gettimeofday(&t, NULL);
-        return ((u32)(t.tv_sec * 1000 + t.tv_usec / 1000));
+	// REALTIME is probably not a good idea for measuring updates.
+	struct timeval t;
+	(void)gettimeofday(&t, NULL);
+	return ((u32)(t.tv_sec * 1000 + t.tv_usec / 1000));
 #endif
 }
 

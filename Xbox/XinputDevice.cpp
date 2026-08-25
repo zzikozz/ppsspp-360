@@ -36,6 +36,51 @@ unsigned int xinput_ctrl_map[] = {
 };
 static const unsigned int xinput_ctrl_map_size = sizeof(xinput_ctrl_map);
 
+// Merge the state of every connected pad (1-4) into a single XINPUT_STATE, so
+// the controls are the same no matter which controller the player is using.
+// On Xbox 360 XInputGetState also returns success for empty slots (with a
+// zeroed Gamepad), so those are skipped based on the reported data.
+bool XboxGetMergedXinputState(XINPUT_STATE &mergedState) {
+	ZeroMemory(&mergedState, sizeof(mergedState));
+	XINPUT_STATE state;
+	bool any = false;
+
+	for (int i = 0; i < XUSER_MAX_COUNT; i++) {
+		ZeroMemory(&state, sizeof(state));
+		if (XInputGetState(i, &state) != ERROR_SUCCESS)
+			continue;
+		if (state.dwPacketNumber == 0 && state.Gamepad.wButtons == 0 &&
+			state.Gamepad.sThumbLX == 0 && state.Gamepad.sThumbLY == 0 &&
+			state.Gamepad.sThumbRX == 0 && state.Gamepad.sThumbRY == 0 &&
+			state.Gamepad.bLeftTrigger == 0 && state.Gamepad.bRightTrigger == 0)
+			continue;
+
+		mergedState.Gamepad.wButtons |= state.Gamepad.wButtons;
+		if (state.Gamepad.bLeftTrigger > mergedState.Gamepad.bLeftTrigger)
+			mergedState.Gamepad.bLeftTrigger = state.Gamepad.bLeftTrigger;
+		if (state.Gamepad.bRightTrigger > mergedState.Gamepad.bRightTrigger)
+			mergedState.Gamepad.bRightTrigger = state.Gamepad.bRightTrigger;
+
+		// Keep the most deflected stick so pads don't cancel each other out.
+		int mag = state.Gamepad.sThumbLX * state.Gamepad.sThumbLX + state.Gamepad.sThumbLY * state.Gamepad.sThumbLY;
+		int mergedMag = mergedState.Gamepad.sThumbLX * mergedState.Gamepad.sThumbLX + mergedState.Gamepad.sThumbLY * mergedState.Gamepad.sThumbLY;
+		if (mag > mergedMag) {
+			mergedState.Gamepad.sThumbLX = state.Gamepad.sThumbLX;
+			mergedState.Gamepad.sThumbLY = state.Gamepad.sThumbLY;
+		}
+		int rmag = state.Gamepad.sThumbRX * state.Gamepad.sThumbRX + state.Gamepad.sThumbRY * state.Gamepad.sThumbRY;
+		int mergedRmag = mergedState.Gamepad.sThumbRX * mergedState.Gamepad.sThumbRX + mergedState.Gamepad.sThumbRY * mergedState.Gamepad.sThumbRY;
+		if (rmag > mergedRmag) {
+			mergedState.Gamepad.sThumbRX = state.Gamepad.sThumbRX;
+			mergedState.Gamepad.sThumbRY = state.Gamepad.sThumbRY;
+		}
+
+		mergedState.dwPacketNumber = state.dwPacketNumber;
+		any = true;
+	}
+	return any;
+}
+
 XinputDevice::XinputDevice() {
 	ZeroMemory( &this->prevState, sizeof(this->prevState) );
 	this->check_delay = 0;
@@ -51,47 +96,30 @@ static Stick NormalizedDeadzoneFilter(short x, short y);
 int XinputDevice::UpdateState(InputState &input_state) {
 	if (this->check_delay-- > 0) return -1;
 	XINPUT_STATE state;
-	ZeroMemory( &state, sizeof(XINPUT_STATE) );
-
-	DWORD dwResult;
-	if (this->gamepad_idx >= 0)
-		dwResult = XInputGetState( this->gamepad_idx, &state );
-	else {
-		// use the first gamepad that responds
-		for (int i = 0; i < XUSER_MAX_COUNT; i++) {
-			dwResult = XInputGetState( i, &state );
-			if (dwResult == ERROR_SUCCESS) {
-				this->gamepad_idx = i;
-				break;
-			}
-		}
-	}
-	
-	if ( dwResult == ERROR_SUCCESS ) {
-		ApplyDiff(state, input_state);
-		Stick left = NormalizedDeadzoneFilter(state.Gamepad.sThumbLX, state.Gamepad.sThumbLY);
-		Stick right = NormalizedDeadzoneFilter(state.Gamepad.sThumbRX, state.Gamepad.sThumbRY);
-		input_state.pad_lstick_x += left.x;
-		input_state.pad_lstick_y += left.y;
-		input_state.pad_rstick_x += right.x;
-		input_state.pad_rstick_y += right.y;
-
-		// Also convert the analog triggers.
-		input_state.pad_ltrigger = state.Gamepad.bLeftTrigger / 255.0f;
-		input_state.pad_rtrigger = state.Gamepad.bRightTrigger / 255.0f;
-
-		this->prevState = state;
-		this->check_delay = 0;
-
-		// If there's an XInput pad, skip following pads. This prevents DInput and XInput
-		// from colliding.
-		return UPDATESTATE_SKIP_PAD;
-	} else {
+	if (!XboxGetMergedXinputState(state)) {
 		// wait check_delay frames before polling the controller again
-		this->gamepad_idx = -1;
 		this->check_delay = 100;
 		return -1;
 	}
+
+	ApplyDiff(state, input_state);
+	Stick left = NormalizedDeadzoneFilter(state.Gamepad.sThumbLX, state.Gamepad.sThumbLY);
+	Stick right = NormalizedDeadzoneFilter(state.Gamepad.sThumbRX, state.Gamepad.sThumbRY);
+	input_state.pad_lstick_x += left.x;
+	input_state.pad_lstick_y += left.y;
+	input_state.pad_rstick_x += right.x;
+	input_state.pad_rstick_y += right.y;
+
+	// Also convert the analog triggers.
+	input_state.pad_ltrigger = state.Gamepad.bLeftTrigger / 255.0f;
+	input_state.pad_rtrigger = state.Gamepad.bRightTrigger / 255.0f;
+
+	this->prevState = state;
+	this->check_delay = 0;
+
+	// If there's an XInput pad, skip following pads. This prevents DInput and XInput
+	// from colliding.
+	return UPDATESTATE_SKIP_PAD;
 }
 
 inline float Clampf(float val, float min, float max) {
