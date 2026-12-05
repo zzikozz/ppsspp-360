@@ -34,6 +34,8 @@
 // Bit numbering in the comments is the PowerPC convention (bit 0 = MSB), but all constants
 // are plain little-endian-host u32 values in memory order.
 
+int GetMemoryProtectPageSize();
+
 namespace PPCGen {
 
 enum PPCReg : int {
@@ -92,27 +94,40 @@ inline void FlushIcacheSection(const u8 *start, const u8 *end) {
 	}
 	__asm__ __volatile__("sync; isync" ::: "memory");
 #else
-	__builtin___clear_cache((char *)start, (char *)end);
+	// Non-PPC hosts don't emit PPC; nothing to flush.
+	(void)start;
+	(void)end;
 #endif
 }
 
 class PPCEmitter {
 public:
 	PPCEmitter() = default;
-	explicit PPCEmitter(u8 *code) : code_(code) {}
+	explicit PPCEmitter(u8 *code) : code_(code), writable_(code) {}
 
-	// The emitter writes through the same pointer it reports. A W^X backend can override
-	// GetWritablePtr if it needs a separate view; the JIT's fixed code and blocks are
-	// emitted while the space is writable, so identity is correct there too.
-	void SetCodePointer(u8 *ptr) { code_ = ptr; }
+	// Satisfies Common/CodeBlock.h: a readable/executable pointer plus a separate writable
+	// pointer (they are the same on the 360, whose JIT pool is read/write/executable).
+	void SetCodePointer(const u8 *ptr, u8 *writePtr) { code_ = const_cast<u8 *>(ptr); writable_ = writePtr; lastFlushEnd_ = code_; }
 	u8 *GetCodePtr() const { return code_; }
-	const u8 *GetWritableCodePtr() const { return code_; }
-	size_t GetOffset(const u8 *ptr) const { return (size_t)(ptr - code_); }
-	void ReserveCodeSpace(int bytes) { code_ += bytes; }
-	void AlignCode16() { code_ = (u8 *)(((uintptr_t)code_ + 15) & ~(uintptr_t)15); }
+	const u8 *GetCodePointer() const { return code_; }
+	u8 *GetWritableCodePtr() { return writable_; }
+
+	// ReserveCodeSpace fills the gap with NOPs so unfilled bytes are defined; Align* uses it.
+	void ReserveCodeSpace(int bytes) {
+		for (int i = 0; i < bytes / 4; i++)
+			NOP();
+	}
+	const u8 *AlignCode16() {
+		const uintptr_t aligned = ((uintptr_t)code_ + 15) & ~(uintptr_t)15;
+		ReserveCodeSpace((int)(aligned - (uintptr_t)code_));
+		return code_;
+	}
+	const u8 *AlignCodePage();
+	void FlushIcache() { FlushIcacheSection(lastFlushEnd_, code_); lastFlushEnd_ = code_; }
 
 	void Emit(u32 word) {
-		std::memcpy(code_, &word, sizeof(word));
+		std::memcpy(writable_, &word, sizeof(word));
+		writable_ += sizeof(word);
 		code_ += sizeof(word);
 	}
 
@@ -327,7 +342,7 @@ public:
 	}
 
 	void SetJumpTargetTo(FixupBranch fixup, const u8 *target) {
-		u8 *const at = const_cast<u8 *>(fixup.ptr);
+		u8 *const at = const_cast<u8 *>(fixup.ptr) + (writable_ - code_);
 		u32 word;
 		std::memcpy(&word, at, sizeof(word));
 		const ptrdiff_t delta = target - fixup.ptr;
@@ -430,6 +445,16 @@ private:
 	}
 
 	u8 *code_ = nullptr;
+	u8 *writable_ = nullptr;
+	u8 *lastFlushEnd_ = nullptr;
 };
+
+inline const u8 *PPCEmitter::AlignCodePage() {
+	const int page_size = GetMemoryProtectPageSize();
+	const uintptr_t cur = (uintptr_t)code_;
+	const uintptr_t aligned = (cur + (uintptr_t)page_size - 1) & ~((uintptr_t)page_size - 1);
+	ReserveCodeSpace((int)(aligned - cur));
+	return code_;
+}
 
 }  // namespace PPCGen

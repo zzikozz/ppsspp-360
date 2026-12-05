@@ -86,6 +86,11 @@ list(APPEND CoreExtra
 )
 
 list(APPEND CoreExtra
+	MIPS/PPC/PPCAsm.cpp
+	MIPS/PPC/PPCJit.cpp
+	MIPS/PPC/PPCJit.h
+	MIPS/PPC/PPCRegCache.cpp
+	MIPS/PPC/PPCRegCache.h
 	MIPS/LoongArch64/LoongArch64Asm.cpp
 	MIPS/LoongArch64/LoongArch64CompALU.cpp
 	MIPS/LoongArch64/LoongArch64CompBranch.cpp

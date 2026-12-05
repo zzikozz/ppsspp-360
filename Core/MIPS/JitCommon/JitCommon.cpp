@@ -50,6 +50,8 @@
 #include "../RiscV/RiscVJit.h"
 #elif PPSSPP_ARCH(LOONGARCH64)
 #include "../LoongArch64/LoongArch64Jit.h"
+#elif PPSSPP_ARCH(PPC)
+#include "../PPC/PPCJit.h"
 #endif
 
 namespace MIPSComp {
@@ -104,6 +106,8 @@ namespace MIPSComp {
 		return new MIPSComp::RiscVJit(mipsState);
 #elif PPSSPP_ARCH(LOONGARCH64)
 		return new MIPSComp::LoongArch64Jit(mipsState);
+#elif PPSSPP_ARCH(PPC)
+		return new MIPSComp::PPCJit(mipsState);
 #else
 		// No native JIT for this architecture.
 		return new MIPSComp::IRInterpreterJit(mipsState);

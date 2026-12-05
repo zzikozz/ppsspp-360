@@ -536,7 +536,7 @@
     <ClCompile Include="MIPS\LoongArch64\LoongArch64CompVec.cpp" />
     <ClCompile Include="MIPS\LoongArch64\LoongArch64Jit.cpp" />
     <ClCompile Include="MIPS\LoongArch64\LoongArch64RegCache.cpp" />
-    <ClCompile Include="MIPS\RiscV\RiscVAsm.cpp" />
+    <ClCompile Include="MIPS\PPC\PPCAsm.cpp" />`r`n    <ClCompile Include="MIPS\PPC\PPCJit.cpp" />`r`n    <ClCompile Include="MIPS\PPC\PPCRegCache.cpp" />`r`n    <ClCompile Include="MIPS\RiscV\RiscVAsm.cpp" />
     <ClCompile Include="MIPS\RiscV\RiscVCompALU.cpp" />
     <ClCompile Include="MIPS\RiscV\RiscVCompBranch.cpp" />
     <ClCompile Include="MIPS\RiscV\RiscVCompSystem.cpp" />
@@ -903,7 +903,7 @@
     <ClInclude Include="MIPS\LoongArch64\LoongArch64Jit.h" />
     <ClInclude Include="MIPS\LoongArch64\LoongArch64RegCache.h" />
     <ClInclude Include="MIPS\LoongArch64\LoongArch64VfpuDot.h" />
-    <ClInclude Include="MIPS\RiscV\RiscVJit.h" />
+    <ClInclude Include="MIPS\PPC\PPCJit.h" />`r`n    <ClInclude Include="MIPS\PPC\PPCRegCache.h" />`r`n    <ClInclude Include="MIPS\RiscV\RiscVJit.h" />
     <ClInclude Include="MIPS\RiscV\RiscVRegCache.h" />
     <ClInclude Include="MIPS\RiscV\RiscVVfpuDot.h" />
     <ClInclude Include="MIPS\x86\X64IRJit.h" />

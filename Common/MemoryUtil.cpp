@@ -58,6 +58,23 @@
 #define MAP_NORESERVE 0
 #endif
 
+#if PPSSPP_PLATFORM(XBOX360)
+#include <xsdk/jit.h>
+
+// The Xbox 360 has no executable-memory allocator; hand JIT code out of a static .jit pool
+// (64 KB-aligned, marked Code by elf2xex) and let titles' .jit input sections size it.
+__asm__(".section .jit,\"awx\",@nobits\n"
+	".balign 0x10000\n"
+	".globl ppsspp_jit_pool\n"
+	"ppsspp_jit_pool:\n"
+	".skip 0x2000000\n"  // 32 MB
+	".previous\n");
+
+static u8 *g_jitPool = nullptr;
+static size_t g_jitPoolSize = 0;
+static size_t g_jitPoolUsed = 0;
+#endif
+
 static int hint_location;
 #ifdef __APPLE__
 #define MEM_PAGE_SIZE (PAGE_SIZE)
@@ -191,6 +208,35 @@ void *AllocateExecutableMemory(size_t size) {
 
 #else  // Non-Windows platforms
 
+#if PPSSPP_PLATFORM(XBOX360)
+
+void *AllocateExecutableMemory(size_t size) {
+	if (!g_jitPool) {
+		void *base = nullptr;
+		size_t bytes = 0;
+		xsdk_jit_pool(&base, &bytes);
+		g_jitPool = (u8 *)base;
+		g_jitPoolSize = bytes;
+		g_jitPoolUsed = 0;
+		if (!g_jitPool || bytes == 0) {
+			ERROR_LOG(Log::MemMap, "Failed to find executable .jit pool");
+			return nullptr;
+		}
+	}
+
+	// Bump-allocate; freed space is reclaimed on the next ClearCodeSpace, not by returning here.
+	size = (size + 15) & ~(size_t)15;
+	if (g_jitPoolUsed + size > g_jitPoolSize) {
+		ERROR_LOG(Log::MemMap, "Executable .jit pool exhausted (%d wanted, %d left)", (int)size, (int)(g_jitPoolSize - g_jitPoolUsed));
+		return nullptr;
+	}
+	void *ptr = g_jitPool + g_jitPoolUsed;
+	g_jitPoolUsed += size;
+	return ptr;
+}
+
+#else  // !PPSSPP_PLATFORM(XBOX360)
+
 #ifdef USE_MAP_JIT
 // With MAP_JIT, a thread switches all of its view of the JIT memory between writable and executable
 // with pthread_jit_write_protect_np(), far cheaper than an mprotect() for every block compiled and
@@ -271,6 +317,8 @@ void *AllocateExecutableMemory(size_t size) {
 	return ptr;
 }
 
+#endif  // PPSSPP_PLATFORM(XBOX360)
+
 #endif  // non-windows
 
 void *AllocateMemoryPages(size_t size, uint32_t memProtFlags) {
@@ -320,11 +368,20 @@ void *ReserveMemoryPages(size_t size) {
 	}
 #else
 	size = ppsspp_round_page(size);
+#if PPSSPP_PLATFORM(XBOX360)
+	void *ptr = malloc(size);
+	if (!ptr) {
+		ERROR_LOG(Log::MemMap, "Failed to reserve %d bytes of memory", (int)size);
+		return nullptr;
+	}
+	return ptr;
+#else
 	void *ptr = mmap(0, size, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
 	if (ptr == MAP_FAILED) {
 		ERROR_LOG(Log::MemMap, "Failed to reserve %d bytes of address space: errno=%d", (int)size, errno);
 		return nullptr;
 	}
+#endif
 #endif
 	return ptr;
 }
@@ -344,10 +401,17 @@ bool CommitMemoryPages(void *ptr, size_t size) {
 		return false;
 	}
 #else
+#if PPSSPP_PLATFORM(XBOX360)
+	// malloc'd memory is already committed.
+	(void)start;
+	(void)end;
+	return true;
+#else
 	if (mprotect((void *)start, end - start, PROT_READ | PROT_WRITE) != 0) {
 		ERROR_LOG(Log::MemMap, "CommitMemoryPages failed (%p)! errno=%d (%s)", (void *)start, errno, strerror(errno));
 		return false;
 	}
+#endif
 #endif
 	return true;
 }
@@ -378,11 +442,21 @@ void FreeMemoryPages(void *ptr, size_t size) {
 		ERROR_LOG(Log::MemMap, "FreeMemoryPages failed!\n%s", GetLastErrorMsg().c_str());
 	}
 #else
+#if PPSSPP_PLATFORM(XBOX360)
+	free(ptr);
+#else
 	munmap(ptr, size);
+#endif
 #endif
 }
 
 void FreeExecutableMemory(void *ptr, size_t size) {
+#if PPSSPP_PLATFORM(XBOX360)
+	// Static pool, nothing to return; reclaimed by CodeBlock reuse.
+	(void)ptr;
+	(void)size;
+	return;
+#endif
 #ifdef USE_MAP_JIT
 	if (IsMapJitMemory(ptr)) {
 		std::lock_guard<std::mutex> guard(g_mapJitLock);
@@ -423,6 +497,13 @@ bool PlatformIsWXExclusive() {
 }
 
 bool ProtectMemoryPages(const void* ptr, size_t size, uint32_t memProtFlags) {
+#if PPSSPP_PLATFORM(XBOX360)
+	// The .jit pool is statically read/write/executable; no per-page protection on Xenon.
+	(void)ptr;
+	(void)size;
+	(void)memProtFlags;
+	return true;
+#endif
 	VERBOSE_LOG(Log::JIT, "ProtectMemoryPages: %p (%d) : r%d w%d x%d", ptr, (int)size,
 			(memProtFlags & MEM_PROT_READ) != 0, (memProtFlags & MEM_PROT_WRITE) != 0, (memProtFlags & MEM_PROT_EXEC) != 0);
 
