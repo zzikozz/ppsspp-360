@@ -12,3 +12,6 @@
 
 # To avoid mucking up the utf-8 characters.
 Core/Dialog/PSPOskConstants.cpp binary
+
+# The QEMU-PPC harness builds under WSL; CRLF breaks make and the xsdk assembler.
+tests/ppc_qemu/*  text eol=lf
