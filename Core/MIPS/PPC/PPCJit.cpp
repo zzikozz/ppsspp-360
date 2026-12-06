@@ -142,6 +142,241 @@ void PPCJitBackend::CompIR_Generic(IRInst inst) {
 	}
 }
 
+
+// ---- Native integer + memory lowering (#1 / #2) ----
+// Scratch regs R3/R4/R5/R12 only; CTX in R31. All IR regs are u32 in MIPSState
+// (r[0..31] then f/v/t; src/dest index *4 from r[]); reads/writes match IRInterpret.
+// Falls back to CompIR_Generic for anything not emitted natively here.
+
+static constexpr size_t OFF_R = offsetof(MIPSState, r);
+static constexpr size_t OFF_F = offsetof(MIPSState, f);
+static constexpr size_t OFF_PC = offsetof(MIPSState, pc);
+static constexpr size_t OFF_DOWNCOUNT = offsetof(MIPSState, downcount);
+static constexpr size_t OFF_LLBIT = offsetof(MIPSState, llBit);
+static constexpr size_t OFF_SPACE = offsetof(MIPSState, space);
+
+void PPCJitBackend::LoadGPR(PPCGen::PPCReg dst, u8 src) {
+	LWZ(dst, CTXREG, (s32)(OFF_R + (size_t)src * 4));
+}
+
+void PPCJitBackend::StoreGPR(u8 dst, PPCGen::PPCReg src) {
+	STW(src, CTXREG, (s32)(OFF_R + (size_t)dst * 4));
+}
+
+void PPCJitBackend::CompIR_Basic(IRInst inst) {
+	switch (inst.op) {
+	case IROp::SetConst:
+		LI32(R3, inst.constant);
+		StoreGPR(inst.dest, R3);
+		break;
+	case IROp::SetConstF:
+		// memcpy(&mips->f[dest], &constant, 4)
+		LI32(R3, inst.constant);
+		STW(R3, CTXREG, (s32)(OFF_F + (size_t)inst.dest * 4));
+		break;
+	case IROp::Downcount:
+		LWZ(R3, CTXREG, (s32)OFF_DOWNCOUNT);
+		LI32(R4, inst.constant);
+		SUBF(R3, R4, R3);  // downcount -= constant
+		STW(R3, CTXREG, (s32)OFF_DOWNCOUNT);
+		break;
+	case IROp::SetPC:
+		LoadGPR(R3, inst.src1);
+		STW(R3, CTXREG, (s32)OFF_PC);
+		break;
+	case IROp::SetPCConst:
+		LI32(R3, inst.constant);
+		STW(R3, CTXREG, (s32)OFF_PC);
+		break;
+	default:
+		CompIR_Generic(inst);
+		break;
+	}
+}
+
+void PPCJitBackend::CompIR_Arith(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Add:
+		LoadGPR(R3, inst.src1);
+		LoadGPR(R4, inst.src2);
+		ADD(R3, R3, R4);
+		StoreGPR(inst.dest, R3);
+		break;
+	case IROp::Sub:
+		LoadGPR(R3, inst.src1);
+		LoadGPR(R4, inst.src2);
+		SUBF(R3, R4, R3);  // src1 - src2
+		StoreGPR(inst.dest, R3);
+		break;
+	case IROp::AddConst:
+		LoadGPR(R3, inst.src1);
+		LI32(R4, inst.constant);
+		ADD(R3, R3, R4);
+		StoreGPR(inst.dest, R3);
+		break;
+	case IROp::SubConst:
+		LoadGPR(R3, inst.src1);
+		LI32(R4, inst.constant);
+		SUBF(R3, R4, R3);  // src1 - constant
+		StoreGPR(inst.dest, R3);
+		break;
+	case IROp::Neg:
+		LoadGPR(R3, inst.src1);
+		NEG(R3, R3);
+		StoreGPR(inst.dest, R3);
+		break;
+	default:
+		CompIR_Generic(inst);
+		break;
+	}
+}
+
+void PPCJitBackend::CompIR_Logic(IRInst inst) {
+	switch (inst.op) {
+	case IROp::And:
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); AND(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::Or:
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); OR(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::Xor:
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); XOR(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::AndConst:
+		LoadGPR(R3, inst.src1); LI32(R4, inst.constant); AND(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::OrConst:
+		LoadGPR(R3, inst.src1); LI32(R4, inst.constant); OR(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::XorConst:
+		LoadGPR(R3, inst.src1); LI32(R4, inst.constant); XOR(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::Not:
+		LoadGPR(R3, inst.src1); NOR(R3, R3, R3); StoreGPR(inst.dest, R3); break;
+	default:
+		CompIR_Generic(inst); break;
+	}
+}
+
+void PPCJitBackend::CompIR_Assign(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Mov:
+		LoadGPR(R3, inst.src1); StoreGPR(inst.dest, R3); break;
+	case IROp::Ext8to32:
+		LoadGPR(R3, inst.src1); EXTSB(R3, R3); StoreGPR(inst.dest, R3); break;
+	case IROp::Ext16to32:
+		LoadGPR(R3, inst.src1); EXTSH(R3, R3); StoreGPR(inst.dest, R3); break;
+	default:
+		CompIR_Generic(inst); break;
+	}
+}
+
+void PPCJitBackend::CompIR_Shift(IRInst inst) {
+	const int sh = (int)inst.src2;
+	switch (inst.op) {
+	case IROp::Shl:
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); SLW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::Shr:
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); SRW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::Sar:
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); SRAW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+	case IROp::Ror:
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); RLWNM(R3, R3, R4, 0, 31); StoreGPR(inst.dest, R3); break;
+	case IROp::ShlImm:
+		LoadGPR(R3, inst.src1); SLWI(R3, R3, sh); StoreGPR(inst.dest, R3); break;
+	case IROp::ShrImm:
+		LoadGPR(R3, inst.src1); SRWI(R3, R3, sh); StoreGPR(inst.dest, R3); break;
+	case IROp::SarImm:
+		LoadGPR(R3, inst.src1); SRAWI(R3, R3, sh); StoreGPR(inst.dest, R3); break;
+	case IROp::RorImm:
+		LoadGPR(R3, inst.src1); RLWINM(R3, R3, sh & 31, 0, 31); StoreGPR(inst.dest, R3); break;
+	default:
+		CompIR_Generic(inst); break;
+	}
+}
+
+void PPCJitBackend::CompIR_Compare(IRInst inst) {
+	// dst = (condition) ? 1 : 0
+	LoadGPR(R3, inst.src1);
+	LI(R5, 0);
+	switch (inst.op) {
+	case IROp::Slt:
+		LoadGPR(R4, inst.src2); CMPW(R3, R4);
+		break;
+	case IROp::SltU:
+		LoadGPR(R4, inst.src2); CMPLW(R3, R4);
+		break;
+	case IROp::SltConst:
+		CMPWI(R3, (s32)inst.constant);
+		break;
+	case IROp::SltUConst:
+		LI32(R4, inst.constant); CMPLW(R3, R4);
+		break;
+	default:
+		CompIR_Generic(inst); return;
+	}
+	FixupBranch skip = BGE();  // not-less -> skip (uses CR0 set by CMP*)
+	LI(R5, 1);
+	SetJumpTarget(skip);
+	StoreGPR(inst.dest, R5);
+}
+
+// Compute guest effective address (r[src1] + constant, masked, + membase) into dst.
+void PPCJitBackend::EmitGuestPtr(PPCGen::PPCReg dst, u8 src1, u32 constant) {
+	LoadGPR(dst, src1);
+	if (constant != 0) {
+		LI32(R4, constant);
+		ADD(dst, dst, R4);
+	}
+	// MASKED_PSP_MEMORY: address & MEMVIEW32_MASK
+	LI32(R4, (u32)Memory::MEMVIEW32_MASK);
+	AND(dst, dst, R4);
+	// + space->base
+	LWZ(R4, CTXREG, (s32)OFF_SPACE);
+	LWZ(R4, R4, (s32)offsetof(Memory::AddressSpace, base));
+	ADD(dst, R4, dst);
+}
+
+void PPCJitBackend::CompIR_Load(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Load8:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LBZ(R4, R3, 0); StoreGPR(inst.dest, R4); break;
+	case IROp::Load8Ext:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LBZ(R4, R3, 0); EXTSB(R4, R4); StoreGPR(inst.dest, R4); break;
+	case IROp::Load16:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LHBRX(R4, R0, R3); StoreGPR(inst.dest, R4); break;
+	case IROp::Load16Ext:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LHBRX(R4, R0, R3); EXTSH(R4, R4); StoreGPR(inst.dest, R4); break;
+	case IROp::Load32:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LWBRX(R4, R0, R3); StoreGPR(inst.dest, R4); break;
+	case IROp::Load32Linked:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LWBRX(R4, R0, R3);
+		if (inst.dest != MIPS_REG_ZERO)
+			StoreGPR(inst.dest, R4);
+		LI(R3, 1);
+		STW(R3, CTXREG, (s32)OFF_LLBIT);
+		break;
+	default:
+		CompIR_Generic(inst); break;
+	}
+}
+
+void PPCJitBackend::CompIR_Store(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Store8:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LoadGPR(R4, inst.src3); STB(R4, R3, 0); break;
+	case IROp::Store16:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LoadGPR(R4, inst.src3); STHBRX(R4, R0, R3); break;
+	case IROp::Store32:
+		EmitGuestPtr(R3, inst.src1, inst.constant);
+		LoadGPR(R4, inst.src3); STWBRX(R4, R0, R3); break;
+	default:
+		CompIR_Generic(inst); break;
+	}
+}
+
 void PPCJitBackend::OverwriteExit(int srcOffset, int len, int block_num) {
 	// Block linking is disabled; nothing to patch.
 	(void)srcOffset;

@@ -17,11 +17,14 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "Common/CodeBlock.h"
+#include "Core/MemMap.h"
+#include "Core/MIPS/MIPS.h"
 #include "Common/PPCEmitter.h"
 #include "Core/MIPS/IR/IRJit.h"
 #include "Core/MIPS/IR/IRNativeCommon.h"
@@ -73,6 +76,11 @@ protected:
 private:
 	void CallCpp(const void *func);
 
+	// Native integer + memory helpers (PPCJit.cpp)
+	void LoadGPR(PPCGen::PPCReg dst, u8 src);
+	void StoreGPR(u8 dst, PPCGen::PPCReg src);
+	void EmitGuestPtr(PPCGen::PPCReg dst, u8 src1, u32 constant);
+
 	void BranchAbs(const u8 *target) {
 		PPCGen::FixupBranch b = B();
 		SetJumpTargetTo(b, target);
@@ -84,12 +92,8 @@ private:
 	void OverwriteExit(int srcOffset, int len, int block_num) override;
 
 	// ---- CompIR_* : all fall back to CompIR_Generic ----
-	void CompIR_Arith(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Assign(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Basic(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Bits(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Breakpoint(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Compare(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_CondAssign(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_CondStore(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Div(IRInst inst) override { CompIR_Generic(inst); }
@@ -109,13 +113,9 @@ private:
 	void CompIR_HiLo(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Interpret(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_KernelLoadStore(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Load(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_LoadShift(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Logic(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Mult(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_RoundingMode(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Shift(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Store(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_StoreShift(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_System(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Transfer(IRInst inst) override { CompIR_Generic(inst); }
