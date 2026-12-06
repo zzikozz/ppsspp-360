@@ -458,11 +458,10 @@ void PPCJitBackend::OverwriteExit(int srcOffset, int len, int block_num) {
 	PPCGen::FixupBranch b = emitter.B();
 	emitter.SetJumpTargetTo(b, GetBasePtr() + nativeBlock->checkedOffset);
 	int written = (int)(emitter.GetWritableCodePtr() - writable);
-	if (written < len)
-		emitter.ReserveCodeSpace(len - written);
-	if (written < MIN_BLOCK_EXIT_LEN)
-		emitter.ReserveCodeSpace(MIN_BLOCK_EXIT_LEN - written);
-	PPCGen::FlushIcacheSection(GetBasePtr() + srcOffset, GetBasePtr() + srcOffset + len);
+	int targetLen = len > MIN_BLOCK_EXIT_LEN ? len : MIN_BLOCK_EXIT_LEN;
+	if (written < targetLen)
+		emitter.ReserveCodeSpace(targetLen - written);
+	PPCGen::FlushIcacheSection(GetBasePtr() + srcOffset, GetBasePtr() + srcOffset + targetLen);
 }
 
 bool PPCJitBackend::DescribeCodePtr(const u8 *ptr, std::string &name) const {
