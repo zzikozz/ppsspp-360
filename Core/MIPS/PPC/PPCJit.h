@@ -89,6 +89,7 @@ private:
 		SetJumpTargetTo(branch, target);
 	}
 
+	void WriteConstExit(uint32_t pc);
 	void OverwriteExit(int srcOffset, int len, int block_num) override;
 
 	// ---- CompIR_* : all fall back to CompIR_Generic ----
@@ -97,8 +98,6 @@ private:
 	void CompIR_CondAssign(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_CondStore(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Div(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Exit(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_ExitIf(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_FArith(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_FAssign(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_FCompare(IRInst inst) override { CompIR_Generic(inst); }

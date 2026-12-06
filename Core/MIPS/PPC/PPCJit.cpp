@@ -39,6 +39,7 @@ using namespace PPCGen;
 
 // Single block needs room for a sequence of 8-byte inst + ~24-byte call, and an exit.
 static constexpr int MIN_BLOCK_NORMAL_LEN = 32;
+static constexpr int MIN_BLOCK_EXIT_LEN = 8;
 
 // Nonvolatile in the Xenon ABI and reserved by the 360 toolchain's -ffixed-r*.
 static constexpr PPCReg CTXREG = R31;
@@ -52,7 +53,7 @@ static void NoBlockExits() {
 PPCJitBackend::PPCJitBackend(JitOptions &jitopt)
 	: jo(jitopt) {
 	// Scaffolding is generic-only; don't try to link blocks (no custom exits are emitted).
-	jo.enableBlocklink = false;
+	jo.enableBlocklink = true;
 	jo.useStaticAlloc = false;
 	jo.optimizeForInterpreter = false;
 
@@ -377,11 +378,91 @@ void PPCJitBackend::CompIR_Store(IRInst inst) {
 	}
 }
 
+
+// ---- Native exits + block linking (#3) ----
+
+void PPCJitBackend::WriteConstExit(uint32_t pc) {
+	int block_num = FindBlockByStart(pc);
+	const IRNativeBlock *nativeBlock = GetNativeBlock(block_num);
+
+	int exitStart = (int)GetOffset(GetCodePointer());
+	if (block_num >= 0 && jo.enableBlocklink && nativeBlock && nativeBlock->checkedOffset != 0) {
+		BranchAbs(GetBasePtr() + nativeBlock->checkedOffset);  // linked block
+	} else {
+		LI32(R3, pc);
+		BranchAbs(dispatcherPCInSCRATCH1_);
+	}
+
+	if (jo.enableBlocklink) {
+		int len = (int)GetOffset(GetCodePointer()) - exitStart;
+		if (len < MIN_BLOCK_EXIT_LEN) {
+			ReserveCodeSpace(MIN_BLOCK_EXIT_LEN - len);
+			len = MIN_BLOCK_EXIT_LEN;
+		}
+		AddLinkableExit(compilingBlockNum_, pc, exitStart, len);
+	}
+}
+
+void PPCJitBackend::CompIR_Exit(IRInst inst) {
+	switch (inst.op) {
+	case IROp::ExitToConst:
+		WriteConstExit(inst.constant);
+		break;
+	case IROp::ExitToPC:
+		BranchAbs(dispatcherCheckCoreState_);  // mips->pc already set
+		break;
+	case IROp::ExitToReg:
+		LoadGPR(R3, inst.src1);
+		STW(R3, CTXREG, (s32)OFF_PC);
+		BranchAbs(dispatcherPCInSCRATCH1_);   // R3 = pc
+		break;
+	default:
+		CompIR_Generic(inst); break;
+	}
+}
+
+void PPCJitBackend::CompIR_ExitIf(IRInst inst) {
+	// Conditional exits to inst.constant. Not-taken falls through.
+	PPCGen::FixupBranch notTaken;
+	switch (inst.op) {
+	case IROp::ExitToConstIfEq:
+	case IROp::ExitToConstIfNeq:
+		LoadGPR(R3, inst.src1);
+		LoadGPR(R4, inst.src2);
+		CMPW(R3, R4);
+		notTaken = (inst.op == IROp::ExitToConstIfEq) ? BNE() : BEQ();
+		break;
+	case IROp::ExitToConstIfGtZ:
+		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BLE(); break;  // not >0
+	case IROp::ExitToConstIfGeZ:
+		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BLT(); break;  // not >=0
+	case IROp::ExitToConstIfLtZ:
+		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BGE(); break;  // not <0
+	case IROp::ExitToConstIfLeZ:
+		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BGT(); break;  // not <=0
+	default:
+		CompIR_Generic(inst); return;  // OptExit* / FP exits: generic
+	}
+	WriteConstExit(inst.constant);
+	SetJumpTarget(notTaken);
+}
+
 void PPCJitBackend::OverwriteExit(int srcOffset, int len, int block_num) {
-	// Block linking is disabled; nothing to patch.
-	(void)srcOffset;
-	(void)len;
-	(void)block_num;
+	const IRNativeBlock *nativeBlock = GetNativeBlock(block_num);
+	if (!nativeBlock)
+		return;
+
+	u8 *writable = GetWritablePtrFromCodePtr(GetBasePtr()) + srcOffset;
+	PPCEmitter emitter;
+	emitter.SetCodePointer(GetBasePtr() + srcOffset, writable);
+	PPCGen::FixupBranch b = emitter.B();
+	emitter.SetJumpTargetTo(b, GetBasePtr() + nativeBlock->checkedOffset);
+	int written = (int)(emitter.GetWritableCodePtr() - writable);
+	if (written < len)
+		emitter.ReserveCodeSpace(len - written);
+	if (written < MIN_BLOCK_EXIT_LEN)
+		emitter.ReserveCodeSpace(MIN_BLOCK_EXIT_LEN - written);
+	PPCGen::FlushIcacheSection(GetBasePtr() + srcOffset, GetBasePtr() + srcOffset + len);
 }
 
 bool PPCJitBackend::DescribeCodePtr(const u8 *ptr, std::string &name) const {
