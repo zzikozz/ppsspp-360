@@ -38,11 +38,14 @@ static constexpr PPCReg JITBASEREG = R30;
 static constexpr PPCReg SCRATCH1 = R3;
 static constexpr PPCReg SCRATCH2 = R4;
 
-static constexpr int DISPATCHER_FRAME = 96;
+static constexpr int DISPATCHER_FRAME = 128;
 
-// The Xenon ABI saves LR at 4(r1); we add 8/12(r1) for our nonvolatiles.
-static constexpr int SAVE_R31_OFF = 8;
-static constexpr int SAVE_R30_OFF = 12;
+// Nonvolatiles saved in our frame. Xenon saves LR at 4(r1); caller LR at size+4(r1).
+static constexpr int SAVE_R14_OFF = 16;   // r14..r29 at 16..75 (PPCRegCache); r30/r31 at 76/80
+static constexpr int SAVE_R30_OFF = 76;
+static constexpr int SAVE_R31_OFF = 80;
+static constexpr int CACHED_REG_BASE = 14;
+static constexpr int CACHED_REG_COUNT = 16;  // r14..r29
 
 void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 	const u8 *start = AlignCodePage();
@@ -52,8 +55,11 @@ void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 	hooks_.enterDispatcher = (IRNativeFuncNoArg)AlignCode16();
 
 	CallFrame(DISPATCHER_FRAME);
-	STW(R31, R1, SAVE_R31_OFF);
+	for (int i = 0; i < CACHED_REG_COUNT; ++i) {
+		STW((PPCReg)(CACHED_REG_BASE + i), R1, SAVE_R14_OFF + i * 4);
+	}
 	STW(R30, R1, SAVE_R30_OFF);
+	STW(R31, R1, SAVE_R31_OFF);
 	LI32(CTXREG, (u32)(uintptr_t)mipsState);
 	LI32(JITBASEREG, (u32)(uintptr_t)GetBasePtr());
 
@@ -138,8 +144,11 @@ void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 	const u8 *quitLoop = GetCodePtr();
 	SetJumpTarget(badCoreState);
 
-	LWZ(R31, R1, SAVE_R31_OFF);
+	for (int i = 0; i < CACHED_REG_COUNT; ++i) {
+		LWZ((PPCReg)(CACHED_REG_BASE + i), R1, SAVE_R14_OFF + i * 4);
+	}
 	LWZ(R30, R1, SAVE_R30_OFF);
+	LWZ(R31, R1, SAVE_R31_OFF);
 	ReturnFrame(DISPATCHER_FRAME);
 
 	// hooks_.crashHandler

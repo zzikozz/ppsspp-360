@@ -77,6 +77,7 @@ private:
 	void CallCpp(const void *func);
 
 	// Native integer + memory helpers (PPCJit.cpp)
+	void FlushAll();
 	void LoadGPR(PPCGen::PPCReg dst, u8 src);
 	void StoreGPR(u8 dst, PPCGen::PPCReg src);
 	void EmitGuestPtr(PPCGen::PPCReg dst, u8 src1, u32 constant);
@@ -93,6 +94,19 @@ private:
 	void OverwriteExit(int srcOffset, int len, int block_num) override;
 
 	// ---- CompIR_* : all fall back to CompIR_Generic ----
+
+	// Native + linked exits, integer, memory; all other ops below fall back to CompIR_Generic.
+	void CompIR_Basic(IRInst inst) override;
+	void CompIR_Arith(IRInst inst) override;
+	void CompIR_Logic(IRInst inst) override;
+	void CompIR_Assign(IRInst inst) override;
+	void CompIR_Shift(IRInst inst) override;
+	void CompIR_Compare(IRInst inst) override;
+	void CompIR_Exit(IRInst inst) override;
+	void CompIR_ExitIf(IRInst inst) override;
+	void CompIR_Load(IRInst inst) override;
+	void CompIR_Store(IRInst inst) override;
+	void CompIR_Generic(IRInst inst) override;
 	void CompIR_Bits(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Breakpoint(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_CondAssign(IRInst inst) override { CompIR_Generic(inst); }
@@ -108,7 +122,6 @@ private:
 	void CompIR_FSat(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_FSpecial(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_FStore(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Generic(IRInst inst) override;
 	void CompIR_HiLo(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Interpret(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_KernelLoadStore(IRInst inst) override { CompIR_Generic(inst); }

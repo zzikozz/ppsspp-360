@@ -54,7 +54,7 @@ PPCJitBackend::PPCJitBackend(JitOptions &jitopt)
 	: jo(jitopt) {
 	// Scaffolding is generic-only; don't try to link blocks (no custom exits are emitted).
 	jo.enableBlocklink = true;
-	jo.useStaticAlloc = false;
+	jo.useStaticAlloc = true;
 	jo.optimizeForInterpreter = false;
 
 	AllocCodeSpace(NATIVE_CODE_SPACE_SIZE);
@@ -65,6 +65,7 @@ PPCJitBackend::~PPCJitBackend() {
 }
 
 void PPCJitBackend::CallCpp(const void *func) {
+	regs_.FlushAll();   // anything outside emitted code can read/write MIPSState
 	LI32(SCRATCH1, (u32)(uintptr_t)func);
 	MTCTR(SCRATCH1);
 	BCTRL();
@@ -115,11 +116,17 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 
 	RecordIRAddresses(block_num, addresses);
 
+	regs_.FlushAll();   // safety; block should already flush at its exit
+
 	EndWrite();
 	PPCGen::FlushIcacheSection(blockStart, GetCodePointer());
 	compilingBlockNum_ = -1;
 
 	return true;
+}
+
+void PPCJitBackend::FlushAll() {
+	regs_.FlushAll();
 }
 
 void PPCJitBackend::CompIR_Generic(IRInst inst) {
@@ -157,11 +164,13 @@ static constexpr size_t OFF_LLBIT = offsetof(MIPSState, llBit);
 static constexpr size_t OFF_SPACE = offsetof(MIPSState, space);
 
 void PPCJitBackend::LoadGPR(PPCGen::PPCReg dst, u8 src) {
-	LWZ(dst, CTXREG, (s32)(OFF_R + (size_t)src * 4));
+	PPCGen::PPCReg h = regs_.MapGPR(src);   // emits load if not cached
+	if (h != dst)
+		MR(dst, h);
 }
 
 void PPCJitBackend::StoreGPR(u8 dst, PPCGen::PPCReg src) {
-	STW(src, CTXREG, (s32)(OFF_R + (size_t)dst * 4));
+	regs_.StoreGPR(dst, src);   // emits MR into cached reg; flushed later
 }
 
 void PPCJitBackend::CompIR_Basic(IRInst inst) {
@@ -406,12 +415,15 @@ void PPCJitBackend::WriteConstExit(uint32_t pc) {
 void PPCJitBackend::CompIR_Exit(IRInst inst) {
 	switch (inst.op) {
 	case IROp::ExitToConst:
+		FlushAll();
 		WriteConstExit(inst.constant);
 		break;
 	case IROp::ExitToPC:
+		FlushAll();
 		BranchAbs(dispatcherCheckCoreState_);  // mips->pc already set
 		break;
 	case IROp::ExitToReg:
+		FlushAll();   // flush r[] before overwriting pc; pc value already read into R3
 		LoadGPR(R3, inst.src1);
 		STW(R3, CTXREG, (s32)OFF_PC);
 		BranchAbs(dispatcherPCInSCRATCH1_);   // R3 = pc
@@ -443,6 +455,7 @@ void PPCJitBackend::CompIR_ExitIf(IRInst inst) {
 	default:
 		CompIR_Generic(inst); return;  // OptExit* / FP exits: generic
 	}
+	FlushAll();   // runs on both paths; WriteConstExit follows only when taken
 	WriteConstExit(inst.constant);
 	SetJumpTarget(notTaken);
 }
@@ -482,6 +495,7 @@ bool PPCJitBackend::DescribeCodePtr(const u8 *ptr, std::string &name) const {
 }
 
 void PPCJitBackend::ClearAllBlocks() {
+	regs_.ClearAll();
 	const size_t end = ClearCodeSpace(jitStartOffset_);
 	PPCGen::FlushIcacheSection(GetBasePtr() + jitStartOffset_, GetBasePtr() + end);
 	EraseAllLinks(-1);
