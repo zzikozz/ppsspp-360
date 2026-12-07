@@ -521,6 +521,7 @@ void PPCJitBackend::InvalidateBlock(int block_num) {
 		PPCGen::FlushIcacheSection(GetBasePtr() + offset, GetBasePtr() + offset + MIN_BLOCK_NORMAL_LEN);
 	}
 
+	regs_.ClearAll();
 	EraseAllLinks(block_num);
 }
 
