@@ -774,7 +774,8 @@ bool DrawEngineCommon::TestBoundingBoxThrough(GEPrimitiveType prim, const void *
 		switch (vertType & GE_VTYPE_POS_MASK) {
 		case GE_VTYPE_POS_FLOAT:
 		{
-			const float *pos = (const float*)((const u8 *)vdata + stride * index + posOffset);
+			// Guest vertex data is little-endian; read it as such (matters on big-endian hosts).
+			const float_le *pos = (const float_le *)((const u8 *)vdata + stride * index + posOffset);
 			x = pos[0];
 			y = pos[1];
 			z = pos[2];
@@ -791,7 +792,8 @@ bool DrawEngineCommon::TestBoundingBoxThrough(GEPrimitiveType prim, const void *
 		}
 		case GE_VTYPE_POS_16BIT:
 		{
-			const s16 *pos16 = (const s16 *)((const u8 *)vdata + stride * index + posOffset);
+			// Guest vertex data is little-endian; read it as such (matters on big-endian hosts).
+			const s16_le *pos16 = (const s16_le *)((const u8 *)vdata + stride * index + posOffset);
 			x = pos16[0];
 			y = pos16[1];
 			z = (u16)pos16[2];
