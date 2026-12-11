@@ -77,6 +77,25 @@ inline u32 TextureFormatBitsPerPixel(GETextureFormat format) {
 	return bits != 0 ? bits : 1;  // Best to return 1 here to survive divisions in case of invalid data.
 }
 
+// alphaSum is ANDed over host reads of byte buffers (guest texels/palettes, or
+// converted data stored as bytes), so on big-endian hosts the alpha bits sit in
+// the byte-swapped positions and little-endian masks must be swapped to match.
+inline u32 HostEndianAlphaMask32(u32 mask) {
+#if COMMON_BIG_ENDIAN
+	return bswap32(mask);
+#else
+	return mask;
+#endif
+}
+
+inline u32 HostEndianAlphaMask16(u32 mask) {
+#if COMMON_BIG_ENDIAN
+	return bswap16((u16)mask);
+#else
+	return mask;
+#endif
+}
+
 inline bool AlphaSumIsFull(u32 alphaSum, u32 fullAlphaMask) {
 	return fullAlphaMask != 0 && (alphaSum & fullAlphaMask) == fullAlphaMask;
 }

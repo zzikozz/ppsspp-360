@@ -876,7 +876,7 @@ ReplacedTexture::LoadLevelResult ReplacedTexture::LoadLevelData(VFSFileReference
 			}
 			free(image[0]);
 
-			const TextureAlpha res = CheckAlpha32Rect((u32 *)&out[0], level.w, w[0], h[0], 0xFF000000);
+			const TextureAlpha res = CheckAlpha32Rect((u32 *)&out[0], level.w, w[0], h[0], HostEndianAlphaMask32(0xFF000000));
 			if (res == TextureAlpha::Any || mipLevel == 0) {
 				alphaStatus_ = res;
 			}
@@ -950,7 +950,7 @@ ReplacedTexture::LoadLevelResult ReplacedTexture::LoadLevelData(VFSFileReference
 
 		if (!checkedAlpha) {
 			// This will only check the hashed bits.
-			const TextureAlpha res = CheckAlpha32Rect((u32 *)&out[0], level.w, png.width, png.height, 0xFF000000);
+			const TextureAlpha res = CheckAlpha32Rect((u32 *)&out[0], level.w, png.width, png.height, HostEndianAlphaMask32(0xFF000000));
 			if (res == TextureAlpha::Any || mipLevel == 0) {
 				alphaStatus_ = res;
 			}

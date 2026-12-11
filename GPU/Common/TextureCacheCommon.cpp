@@ -1984,9 +1984,9 @@ static TextureAlpha DecodeDXTBlocks(uint8_t *out, int outPitch, uint32_t texaddr
 
 inline u32 ClutFormatToFullAlpha(GEPaletteFormat fmt, bool reverseColors) {
 	switch (fmt) {
-	case GE_CMODE_16BIT_ABGR4444: return reverseColors ? 0x000F : 0xF000;
-	case GE_CMODE_16BIT_ABGR5551: return reverseColors ? 0x0001 : 0x8000;
-	case GE_CMODE_32BIT_ABGR8888: return 0xFF000000;
+	case GE_CMODE_16BIT_ABGR4444: return reverseColors ? 0x000F : HostEndianAlphaMask16(0xF000);
+	case GE_CMODE_16BIT_ABGR5551: return reverseColors ? 0x0001 : HostEndianAlphaMask16(0x8000);
+	case GE_CMODE_32BIT_ABGR8888: return reverseColors ? 0xFF000000 : HostEndianAlphaMask32(0xFF000000);
 	case GE_CMODE_16BIT_BGR5650: return 0;
 	default: return 0;
 	}
@@ -1994,9 +1994,9 @@ inline u32 ClutFormatToFullAlpha(GEPaletteFormat fmt, bool reverseColors) {
 
 inline u32 TfmtRawToFullAlpha(GETextureFormat fmt) {
 	switch (fmt) {
-	case GE_TFMT_4444: return 0xF000;
-	case GE_TFMT_5551: return 0x8000;
-	case GE_TFMT_8888: return 0xFF000000;
+	case GE_TFMT_4444: return HostEndianAlphaMask16(0xF000);
+	case GE_TFMT_5551: return HostEndianAlphaMask16(0x8000);
+	case GE_TFMT_8888: return HostEndianAlphaMask32(0xFF000000);
 	case GE_TFMT_5650: return 0;
 	default: return 0;
 	}
@@ -2139,7 +2139,7 @@ TextureAlpha TextureCacheCommon::DecodeTextureLevel(u8 *out, int outPitch, GETex
 						// To be safe for shifts and wrap around, convert the entire CLUT.
 						ConvertFormatToRGBA8888(clutformat, expandClut_, clut, 512);
 					}
-					fullAlphaMask = 0xFF000000;
+					fullAlphaMask = ClutFormatToFullAlpha(GE_CMODE_32BIT_ABGR8888, false);
 					for (int y = 0; y < h; ++y) {
 						DeIndexTexture4<u32>((u32 *)(out + outPitch * y), texptr + (bufw * y) / 2, w, expandClut_, &alphaSum);
 					}
@@ -2163,7 +2163,7 @@ TextureAlpha TextureCacheCommon::DecodeTextureLevel(u8 *out, int outPitch, GETex
 		case GE_CMODE_32BIT_ABGR8888:
 		{
 			const u32 *clut = (const u32 *)(clutBuf_) + clutSharingOffset;
-			fullAlphaMask = 0xFF000000;
+			fullAlphaMask = ClutFormatToFullAlpha(GE_CMODE_32BIT_ABGR8888, false);
 			for (int y = 0; y < h; ++y) {
 				DeIndexTexture4<u32>((u32 *)(out + outPitch * y), texptr + (bufw * y) / 2, w, clut, &alphaSum);
 			}
@@ -3425,14 +3425,14 @@ void TextureCacheCommon::LoadTextureLevel(TexCacheEntry &entry, uint8_t *data, s
 TextureAlpha TextureCacheCommon::CheckCLUTAlpha(const uint8_t *pixelData, GEPaletteFormat clutFormat, int w) {
 	switch (clutFormat) {
 	case GE_CMODE_16BIT_ABGR4444:
-		return CheckAlpha16((const u16 *)pixelData, w, 0xF000);
+		return CheckAlpha16((const u16 *)pixelData, w, HostEndianAlphaMask16(0xF000));
 	case GE_CMODE_16BIT_ABGR5551:
-		return CheckAlpha16((const u16 *)pixelData, w, 0x8000);
+		return CheckAlpha16((const u16 *)pixelData, w, HostEndianAlphaMask16(0x8000));
 	case GE_CMODE_16BIT_BGR5650:
 		// Never has any alpha.
 		return TextureAlpha::Solid;
 	default:
-		return CheckAlpha32((const u32 *)pixelData, w, 0xFF000000);
+		return CheckAlpha32((const u32 *)pixelData, w, HostEndianAlphaMask32(0xFF000000));
 	}
 }
 
