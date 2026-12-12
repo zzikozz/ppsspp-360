@@ -80,6 +80,12 @@ void BaseUpdateUniforms(UB_VS_FS_Base *ub, uint64_t dirtyUniforms, bool useBuffe
 	}
 	if (dirtyUniforms & DIRTY_ALPHACOLORREF) {
 		ub->alphaColorRef = gstate.getColorTestRef() | ((gstate.getAlphaTestRef() & gstate.getAlphaTestMask()) << 24);
+		// Unpacked copy for shaders that can't do bitwise ops on alphaColorRef.
+		const u32 colorRef = gstate.getColorTestRef();
+		ub->alphaColorRefF[0] = (float)(colorRef & 0xFF);
+		ub->alphaColorRefF[1] = (float)((colorRef >> 8) & 0xFF);
+		ub->alphaColorRefF[2] = (float)((colorRef >> 16) & 0xFF);
+		ub->alphaColorRefF[3] = (float)(gstate.getAlphaTestRef() & gstate.getAlphaTestMask());
 	}
 	if (dirtyUniforms & DIRTY_ALPHACOLORMASK) {
 		ub->colorTestMask = gstate.getColorTestMask() | (gstate.getAlphaTestMask() << 24);

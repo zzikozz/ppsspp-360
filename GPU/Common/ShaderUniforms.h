@@ -19,7 +19,7 @@ enum : uint64_t {
 	DIRTY_MATDIFFUSE | DIRTY_MATSPECULAR | DIRTY_MATEMISSIVE | DIRTY_AMBIENT,
 };
 
-// Currently 480 bytes.
+// Currently 448 bytes.
 // Every line here is a 4-float.
 struct alignas(16) UB_VS_FS_Base {
 	float proj[16];
@@ -42,10 +42,12 @@ struct alignas(16) UB_VS_FS_Base {
 	float texClamp[4];
 	float blendFixA[3]; float stencilReplaceValue;
 	float blendFixB[3]; float rotation;
+	// alphaColorRef unpacked as floats (0..255), for backends without bitwise ops in shaders.
+	float alphaColorRefF[4];
 	// VR stuff is to go here, later. For normal drawing, we can then get away
 	// with just uploading the first X bytes of the struct (up to and including fogCoef).
 };
-static_assert(sizeof(UB_VS_FS_Base) <= 432, "UB_VS_FS_Base should be 432 bytes");
+static_assert(sizeof(UB_VS_FS_Base) <= 448, "UB_VS_FS_Base should be 448 bytes");
 
 static const char * const ub_baseStr =
 R"(  mat4 u_proj;
@@ -69,6 +71,7 @@ R"(  mat4 u_proj;
   vec4 u_texclamp;
   vec3 u_blendFixA; float u_stencilReplaceValue;
   vec3 u_blendFixB; float u_rotation;
+  vec4 u_alphacolorrefF;
 )";
 
 // 512 bytes. Would like to shrink more. Some colors only have 8-bit precision and we expand

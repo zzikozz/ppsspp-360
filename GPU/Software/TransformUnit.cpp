@@ -238,7 +238,7 @@ void SoftwareDrawEngine::DispatchSubmitImm(GEPrimitiveType prim, TransformedVert
 		}
 		vert.v.clipw = buffer[i].pos_w;
 		vert.v.color0 = buffer[i].color0_32;
-		vert.v.color1 = gstate.isUsingSecondaryColor() && !gstate.isModeThrough() ? buffer[i].color1_32 : 0;
+		vert.v.color1 = gstate.isUsingSecondaryColor() && !gstate.isModeThrough() ? (u32)buffer[i].color1_32 : 0u;
 		vert.v.fogdepth = buffer[i].fog;
 		vert.v.screenpos.x = (int)(buffer[i].x * 16.0f);
 		vert.v.screenpos.y = (int)(buffer[i].y * 16.0f);

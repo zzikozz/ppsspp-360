@@ -257,7 +257,9 @@ template <class ITypeLE>
 void IndexGenerator::TranslateList(int numInds, const ITypeLE *inds, int indexOffset, bool clockwise) {
 	// We only bother doing this minor optimization in triangle list, since it's by far the most
 	// common operation that can benefit.
-	if (sizeof(ITypeLE) == sizeof(inds_[0]) && indexOffset == 0 && clockwise) {
+	// The memcpy fast path copies guest little-endian bytes verbatim; on a big-endian
+	// host the index buffer must hold native values, so take the converting loop there.
+	if (sizeof(ITypeLE) == sizeof(inds_[0]) && indexOffset == 0 && clockwise && !COMMON_BIG_ENDIAN) {
 		memcpy(inds_, inds, numInds * sizeof(ITypeLE));
 		inds_ += numInds;
 	} else {

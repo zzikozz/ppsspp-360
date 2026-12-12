@@ -21,6 +21,7 @@
 #include <cstring>
 
 #include "Common/Common.h"
+#include "Common/Swap.h"
 #include "Common/Data/Color/RGBAUtil.h"
 #include "Core/MemMap.h"
 
@@ -242,9 +243,10 @@ struct TransformedVertex {
 		float uv[3];
 	};
 	float fog;
-	// These are RGBA values, 4x u8.
-	u32 color0_32;
-	u32 color1_32;
+	// These are RGBA values, 4x u8. Stored little-endian: the numeric value is
+	// 0xAABBGGRR (see Vec4::ToRGBA), and the memory bytes are R,G,B,A for GPU upload.
+	u32_le color0_32;
+	u32_le color1_32;
 
 	void CopyFromWithOffset(const TransformedVertex &other, float xoff, float yoff) {
 		this->x = other.x + xoff;

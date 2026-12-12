@@ -323,7 +323,10 @@ void VertexDecoder::Step_WeightsU16Skin(const VertexDecoder *dec, const u8 *ptr,
 
 void VertexDecoder::Step_WeightsFloatSkin(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
 	const float_le *wdata = (const float_le *)(ptr);
-	dec->ComputeSkinMatrix(wdata);
+	float weights[8];
+	for (int j = 0; j < dec->nweights; j++)
+		weights[j] = wdata[j];
+	dec->ComputeSkinMatrix(weights);
 }
 
 void VertexDecoder::Step_TcU8ToFloat(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
@@ -721,19 +724,20 @@ void VertexDecoder::Step_NormalS8Skin(const VertexDecoder *dec, const u8 *ptr, u
 	float *normal = (float *)(decoded + dec->decFmt.nrmoff);
 	const s8 *sv = (const s8*)(ptr + dec->nrmoff);
 	const float fn[3] = { sv[0] * (1.0f / 128.0f), sv[1] * (1.0f / 128.0f), sv[2] * (1.0f / 128.0f) };
-	Norm3ByMatrix43(normal, fn, skinMatrix);
+	Norm3ByMatrix43(normal, (const float *)fn, skinMatrix);
 }
 
 void VertexDecoder::Step_NormalS16Skin(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
 	float *normal = (float *)(decoded + dec->decFmt.nrmoff);
 	const s16_le *sv = (const s16_le *)(ptr + dec->nrmoff);
 	const float fn[3] = { sv[0] * (1.0f / 32768.0f), sv[1] * (1.0f / 32768.0f), sv[2] * (1.0f / 32768.0f) };
-	Norm3ByMatrix43(normal, fn, skinMatrix);
+	Norm3ByMatrix43(normal, (const float *)fn, skinMatrix);
 }
 
 void VertexDecoder::Step_NormalFloatSkin(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
 	float *normal = (float *)(decoded + dec->decFmt.nrmoff);
-	const float_le *fn = (const float_le *)(ptr + dec->nrmoff);
+	const float_le *fv = (const float_le *)(ptr + dec->nrmoff);
+	const float fn[3] = { fv[0], fv[1], fv[2] };
 	Norm3ByMatrix43(normal, fn, skinMatrix);
 }
 
@@ -866,7 +870,10 @@ void VertexDecoder::Step_PosS16(const VertexDecoder *dec, const u8 *ptr, u8 *dec
 }
 
 void VertexDecoder::Step_PosFloat(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
-	Vec4F32 v = Vec4F32::Load((const float *)(ptr + dec->posoff));
+	// Guest vertex data is little-endian; load it as such (matters on big-endian hosts).
+	const float_le *fv = (const float_le *)(ptr + dec->posoff);
+	const float pos[4] = { fv[0], fv[1], fv[2], fv[3] };
+	Vec4F32 v = Vec4F32::Load(pos);
 	// NaN and infinity only have to come out finite, so that the viewport scale can zero them later
 	// like the PSP does (0 * NaN == 0 there). The platforms differ in how (SSE clamps, NEON zeroes),
 	// and so do the JITs, which is fine.
@@ -877,20 +884,21 @@ void VertexDecoder::Step_PosS8Skin(const VertexDecoder *dec, const u8 *ptr, u8 *
 	float *pos = (float *)(decoded + dec->decFmt.posoff);
 	const s8 *sv = (const s8*)(ptr + dec->posoff);
 	const float fn[3] = { sv[0] * (1.0f / 128.0f), sv[1] * (1.0f / 128.0f), sv[2] * (1.0f / 128.0f) };
-	Vec3ByMatrix43(pos, fn, skinMatrix);
+	Vec3ByMatrix43(pos, (const float *)fn, skinMatrix);
 }
 
 void VertexDecoder::Step_PosS16Skin(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
 	float *pos = (float *)(decoded + dec->decFmt.posoff);
 	const s16_le *sv = (const s16_le *)(ptr + dec->posoff);
 	const float fn[3] = { sv[0] * (1.0f / 32768.0f), sv[1] * (1.0f / 32768.0f), sv[2] * (1.0f / 32768.0f) };
-	Vec3ByMatrix43(pos, fn, skinMatrix);
+	Vec3ByMatrix43(pos, (const float *)fn, skinMatrix);
 }
 
 void VertexDecoder::Step_PosFloatSkin(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
 	// TODO: Clean for NaN/INF here.
 	float *pos = (float *)(decoded + dec->decFmt.posoff);
-	const float_le *fn = (const float_le *)(ptr + dec->posoff);
+	const float_le *fv = (const float_le *)(ptr + dec->posoff);
+	const float fn[3] = { fv[0], fv[1], fv[2] };
 	Vec3ByMatrix43(pos, fn, skinMatrix);
 }
 
@@ -921,8 +929,10 @@ void VertexDecoder::Step_PosS16Through(const VertexDecoder *dec, const u8 *ptr, 
 
 void VertexDecoder::Step_PosFloatThrough(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
 	float *v = (float *)(decoded + dec->decFmt.posoff);
-	const float *fv = (const float *)(ptr + dec->posoff);
-	memcpy(v, fv, 8);
+	// Guest vertex data is little-endian; read it as such (matters on big-endian hosts).
+	const float_le *fv = (const float_le *)(ptr + dec->posoff);
+	v[0] = fv[0];
+	v[1] = fv[1];
 	// Depth is an integer in through mode: truncate, and clamp to 16 bits (NaN becomes 0).
 	const float z = fv[2];
 	v[2] = z >= 65535.0f ? 65535.0f : (z > 0.0f ? (float)(int)z : 0.0f);
@@ -1413,6 +1423,7 @@ void VertexDecoder::SetVertexType(u32 fmt, const VertexDecoderOptions &options, 
 
 	// Attempt to JIT as well. But only do that if the main CPU JIT is enabled, in order to aid
 	// debugging attempts - if the main JIT doesn't work, this one won't do any better, probably.
+#ifdef VERTEXDECODER_JIT_BACKEND
 	if (jitCache) {
 		// Compile doesn't check for space. We can't clear the cache here since other decoders point into it,
 		// so when it's full (only seen with garbage display lists), new decoders use the interpreter.
@@ -1425,6 +1436,7 @@ void VertexDecoder::SetVertexType(u32 fmt, const VertexDecoderOptions &options, 
 			WARN_LOG(Log::G3D, "Vertex decoder JIT failed! fmt = %08x (%s)", fmt_, GetString(SHADER_STRING_SHORT_DESC).c_str());
 		}
 	}
+#endif
 }
 
 void VertexDecoder::DecodeVerts(u8 *decodedptr, const u8 *startPtr, const UVScale *uvScaleOffset, int count) const {

@@ -30,7 +30,7 @@
 #include "GPU/Common/ShaderId.h"
 #include "GPU/Common/ShaderUniforms.h"
 #include "GPU/Common/FragmentShaderGenerator.h"
-#include "GPU/Vulkan/DrawEngineVulkan.h"
+#include "GPU/Common/DrawBindings.h"
 #include "GPU/ge_constants.h"
 #include "GPU/GPUState.h"
 
@@ -157,6 +157,8 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 
 	GEComparison alphaTestFunc = (GEComparison)id.Bits(FS_BIT_ALPHA_TEST_FUNC, 3);
 	GEComparison colorTestFunc = (GEComparison)id.Bits(FS_BIT_COLOR_TEST_FUNC, 2);
+	// Without bitwise ops, the packed uint test ref can't be unpacked in-shader; the UBO also carries it as floats (0..255).
+	const char *alphaColorRef = (compat.shaderLanguage == GLSL_VULKAN && !compat.bitwiseOps) ? "u_alphacolorrefF" : "u_alphacolorref";
 	bool needShaderTexClamp = id.Bit(FS_BIT_SHADER_TEX_CLAMP);
 
 	GETexFunc texFunc = (GETexFunc)id.Bits(FS_BIT_TEXFUNC, 3);
@@ -254,10 +256,18 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 		}
 
 		if (enableAlphaTest && !alphaTestAgainstZero) {
-			WRITE(p, "int roundAndScaleTo255i(in highp float x) { return int(floor(x * 255.0 + 0.5)); }\n");
+			if (compat.bitwiseOps) {
+				WRITE(p, "int roundAndScaleTo255i(in highp float x) { return int(floor(x * 255.0 + 0.5)); }\n");
+			} else {
+				WRITE(p, "float roundAndScaleTo255f(in highp float x) { return floor(x * 255.0 + 0.5); }\n");
+			}
 		}
 		if (enableColorTest && !colorTestAgainstZero) {
-			WRITE(p, "uint roundAndScaleTo8x4(in highp vec3 x) { uvec3 u = uvec3(floor(x * 255.0 + 0.5)); return u.r | (u.g << 8) | (u.b << 16); }\n");
+			if (compat.bitwiseOps) {
+				WRITE(p, "uint roundAndScaleTo8x4(in highp vec3 x) { uvec3 u = uvec3(floor(x * 255.0 + 0.5)); return u.r | (u.g << 8) | (u.b << 16); }\n");
+			} else {
+				WRITE(p, "vec3 roundAndScaleTo255v(in highp vec3 x) { return floor(x * 255.0 + 0.5); }\n");
+			}
 		}
 
 		WRITE(p, "layout (location = 0, index = 0) out vec4 fragColor0;\n");
@@ -1053,7 +1063,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 							WRITE(p, "  if (roundTo255thf(v.a) %s u_alphacolorref.a) %s\n", alphaTestFuncs[alphaTestFunc], discardStatement);
 						}
 					} else {
-						WRITE(p, "  if (roundAndScaleTo255f(v.a) %s u_alphacolorref.a) %s\n", alphaTestFuncs[alphaTestFunc], discardStatement);
+						WRITE(p, "  if (roundAndScaleTo255f(v.a) %s %s.a) %s\n", alphaTestFuncs[alphaTestFunc], alphaColorRef, discardStatement);
 					}
 				} else {
 					// This means NEVER.  See above.
@@ -1113,7 +1123,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 					} else if (gl_extensions.gpuVendor == GPU_VENDOR_IMGTEC) {
 						WRITE(p, "  if (roundTo255thv(v.rgb) %s u_alphacolorref.rgb) %s\n", test, discardStatement);
 					} else {
-						WRITE(p, "  if (roundAndScaleTo255v(v.rgb) %s u_alphacolorref.rgb) %s\n", test, discardStatement);
+						WRITE(p, "  if (roundAndScaleTo255v(v.rgb) %s %s.rgb) %s\n", test, alphaColorRef, discardStatement);
 					}
 				} else {
 					WRITE(p, "  %s\n", discardStatement);
