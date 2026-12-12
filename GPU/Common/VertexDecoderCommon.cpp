@@ -569,7 +569,7 @@ void VertexDecoder::Step_ColorInvalid(const VertexDecoder *dec, const u8 *ptr, u
 
 void VertexDecoder::Step_Color565(const VertexDecoder *dec, const u8 *ptr, u8 *decoded) {
 	u16 cdata = *(const u16_le *)(ptr + dec->coloff);
-	u32 *c = (u32 *)(decoded + dec->decFmt.c0off);
+	u32_le *c = (u32_le *)(decoded + dec->decFmt.c0off);
 	*c = RGB565ToRGBA8888(cdata);
 }
 
@@ -579,7 +579,7 @@ void VertexDecoder::Step_Color5551(const VertexDecoder *dec, const u8 *ptr, u8 *
 	if (!alpha) {
 		gstate_c.vertexFullAlpha = false;
 	}
-	u32 *c = (u32 *)(decoded + dec->decFmt.c0off);
+	u32_le *c = (u32_le *)(decoded + dec->decFmt.c0off);
 	*c = RGBA5551ToRGBA8888(cdata);
 }
 
@@ -588,7 +588,7 @@ void VertexDecoder::Step_Color4444(const VertexDecoder *dec, const u8 *ptr, u8 *
 	if ((cdata >> 12) != 0xF) {
 		gstate_c.vertexFullAlpha = false;
 	}
-	u32 *c = (u32 *)(decoded + dec->decFmt.c0off);
+	u32_le *c = (u32_le *)(decoded + dec->decFmt.c0off);
 	*c = RGBA4444ToRGBA8888(cdata);
 }
 

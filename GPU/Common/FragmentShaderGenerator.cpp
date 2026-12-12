@@ -580,8 +580,12 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 	if (readFramebufferTex) {
 		if (compat.shaderLanguage == HLSL_D3D11) {
 			WRITE(p, "  vec4 destColor = fbotex.Load(int3((int)gl_FragCoord.x, (int)gl_FragCoord.y, 0));\n");
-		} else if (compat.shaderLanguage == GLSL_VULKAN) {
+		} else if (compat.shaderLanguage == GLSL_VULKAN && compat.texelFetch) {
 			WRITE(p, "  lowp vec4 destColor = %s(fbotex, ivec3(gl_FragCoord.x, gl_FragCoord.y, %s), 0);\n", compat.texelFetch, useStereo ? "float(gl_ViewIndex)" : "0");
+		} else if (compat.shaderLanguage == GLSL_VULKAN && !useStereo) {
+			// No texelFetch (e.g. Vulkan4Xenon, where xost has no OpImageFetch): sample by UV.
+			// u_xywh.zw is 2/framebufferSize, and gl_FragCoord is at texel centers, so this lands on texels.
+			WRITE(p, "  lowp vec4 destColor = textureLod(fbotex, vec3(gl_FragCoord.xy * u_xywh.zw * 0.5, 0.0), 0.0);\n");
 		} else if (!compat.texelFetch) {
 			WRITE(p, "  lowp vec4 destColor = %s(fbotex, gl_FragCoord.xy * u_fbotexSize.xy);\n", compat.texture);
 		} else {

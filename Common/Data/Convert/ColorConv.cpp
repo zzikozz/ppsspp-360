@@ -19,6 +19,7 @@
 #include "Common/Data/Convert/ColorConv.h"
 #include "Common/Data/Convert/SmallDataConvert.h"
 #include "Common/Common.h"
+#include "Common/Swap.h"
 #include "Common/CPUDetect.h"
 #include "Common/Math/SIMDHeaders.h"
 
@@ -249,8 +250,9 @@ void ConvertRGB565ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 #endif
 
 	u8 *dst = (u8 *)dst32;
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = i; x < numPixels; x++) {
-		u16 col = src[x];
+		u16 col = srcLE[x];
 		dst[x * 4] = Convert5To8((col) & 0x1f);
 		dst[x * 4 + 1] = Convert6To8((col >> 5) & 0x3f);
 		dst[x * 4 + 2] = Convert5To8((col >> 11) & 0x1f);
@@ -303,8 +305,9 @@ void ConvertRGBA5551ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 #endif
 
 	u8 *dst = (u8 *)dst32;
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = i; x < numPixels; x++) {
-		u16 col = src[x];
+		u16 col = srcLE[x];
 		dst[x * 4] = Convert5To8((col) & 0x1f);
 		dst[x * 4 + 1] = Convert5To8((col >> 5) & 0x1f);
 		dst[x * 4 + 2] = Convert5To8((col >> 10) & 0x1f);
@@ -352,8 +355,9 @@ void ConvertRGBA4444ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 #endif
 
 	u8 *dst = (u8 *)dst32;
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = i; x < numPixels; x++) {
-		u16 col = src[x];
+		u16 col = srcLE[x];
 		dst[x * 4] = Convert4To8(col & 0xf);
 		dst[x * 4 + 1] = Convert4To8((col >> 4) & 0xf);
 		dst[x * 4 + 2] = Convert4To8((col >> 8) & 0xf);
@@ -363,8 +367,9 @@ void ConvertRGBA4444ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 
 void ConvertBGR565ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 	u8 *dst = (u8 *)dst32;
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = 0; x < numPixels; x++) {
-		u16 col = src[x];
+		u16 col = srcLE[x];
 		dst[x * 4] = Convert5To8((col >> 11) & 0x1f);
 		dst[x * 4 + 1] = Convert6To8((col >> 5) & 0x3f);
 		dst[x * 4 + 2] = Convert5To8((col) & 0x1f);
@@ -374,8 +379,9 @@ void ConvertBGR565ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 
 void ConvertABGR1555ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 	u8 *dst = (u8 *)dst32;
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = 0; x < numPixels; x++) {
-		u16 col = src[x];
+		u16 col = srcLE[x];
 		dst[x * 4] = Convert5To8((col >> 11) & 0x1f);
 		dst[x * 4 + 1] = Convert5To8((col >> 6) & 0x1f);
 		dst[x * 4 + 2] = Convert5To8((col >> 1) & 0x1f);
@@ -385,8 +391,9 @@ void ConvertABGR1555ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 
 void ConvertABGR4444ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 	u8 *dst = (u8 *)dst32;
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = 0; x < numPixels; x++) {
-		u16 col = src[x];
+		u16 col = srcLE[x];
 		dst[x * 4] = Convert4To8(col >> 12);
 		dst[x * 4 + 1] = Convert4To8((col >> 8) & 0xf);
 		dst[x * 4 + 2] = Convert4To8((col >> 4) & 0xf);
@@ -395,8 +402,9 @@ void ConvertABGR4444ToRGBA8888(u32 *dst32, const u16 *src, u32 numPixels) {
 }
 
 void ConvertRGBA4444ToBGRA8888(u32 *dst, const u16 *src, u32 numPixels) {
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = 0; x < numPixels; x++) {
-		u16 c = src[x];
+		u16 c = srcLE[x];
 		u32 r = Convert4To8(c & 0x000f);
 		u32 g = Convert4To8((c >> 4) & 0x000f);
 		u32 b = Convert4To8((c >> 8) & 0x000f);
@@ -407,8 +415,9 @@ void ConvertRGBA4444ToBGRA8888(u32 *dst, const u16 *src, u32 numPixels) {
 }
 
 void ConvertRGBA5551ToBGRA8888(u32 *dst, const u16 *src, u32 numPixels) {
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = 0; x < numPixels; x++) {
-		u16 c = src[x];
+		u16 c = srcLE[x];
 		u32 r = Convert5To8(c & 0x001f);
 		u32 g = Convert5To8((c >> 5) & 0x001f);
 		u32 b = Convert5To8((c >> 10) & 0x001f);
@@ -420,8 +429,9 @@ void ConvertRGBA5551ToBGRA8888(u32 *dst, const u16 *src, u32 numPixels) {
 }
 
 void ConvertRGB565ToBGRA8888(u32 *dst, const u16 *src, u32 numPixels) {
+	const u16_le *srcLE = (const u16_le *)src;
 	for (u32 x = 0; x < numPixels; x++) {
-		u16 c = src[x];
+		u16 c = srcLE[x];
 		u32 r = Convert5To8(c & 0x001f);
 		u32 g = Convert6To8((c >> 5) & 0x003f);
 		u32 b = Convert5To8((c >> 11) & 0x001f);

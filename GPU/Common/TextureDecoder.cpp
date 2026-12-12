@@ -563,7 +563,7 @@ void DXTDecoder::WriteColorsDXT1(u32 *dst, const DXT1Block *src, int pitch, int 
 			if (col == 3) {
 				anyColor3 = true;
 			}
-			dst[x] = colors_[col];
+			((u32_le *)dst)[x] = colors_[col];
 			colordata >>= 2;
 		}
 		dst += pitch;
@@ -579,7 +579,7 @@ void DXTDecoder::WriteColorsDXT3(u32 *dst, const DXT3Block *src, int pitch, int 
 		int colordata = src->color.lines[y];
 		u32 alphadata = src->alphaLines[y];
 		for (int x = 0; x < width; x++) {
-			dst[x] = colors_[colordata & 3] | (alphadata << 28);
+			((u32_le *)dst)[x] = colors_[colordata & 3] | (alphadata << 28);
 			colordata >>= 2;
 			alphadata >>= 4;
 		}
@@ -595,7 +595,7 @@ void DXTDecoder::WriteColorsDXT5(u32 *dst, const DXT5Block *src, int pitch, int 
 		uint32_t colordata = src->color.lines[y];
 		uint32_t alphadata = allAlpha >> (12 * y);
 		for (int x = 0; x < width; x++) {
-			dst[x] = colors_[colordata & 3] | (alpha_[alphadata & 7] << 24);
+			((u32_le *)dst)[x] = colors_[colordata & 3] | (alpha_[alphadata & 7] << 24);
 			colordata >>= 2;
 			alphadata >>= 3;
 		}
@@ -746,9 +746,9 @@ void CopyAndSumMask16(u16 *dst, const u16 *src, int width, u32 *outMask) {
 
 	DO_NOT_VECTORIZE_LOOP
 	for (int i = 0; i < width; i++) {
-		u16 color = src[i];
+		u16 color = ((const u16_le *)src)[i];
 		mask &= color;
-		dst[i] = color;
+		((u16_le *)dst)[i] = color;
 	}
 	*outMask &= (u32)mask;
 }
@@ -819,7 +819,7 @@ void CheckMask16(const u16 *src, int width, u32 *outMask) {
 
 	DO_NOT_VECTORIZE_LOOP
 	for (int i = 0; i < width; i++) {
-		mask &= src[i];
+		mask &= ((const u16_le *)src)[i];
 	}
 	*outMask &= (u32)mask;
 }
@@ -850,7 +850,7 @@ void CheckMask32(const u32 *src, int width, u32 *outMask) {
 
 	DO_NOT_VECTORIZE_LOOP
 	for (int i = 0; i < width; i++) {
-		mask &= src[i];
+		mask &= ((const u32_le *)src)[i];
 	}
 	*outMask &= (u32)mask;
 }
