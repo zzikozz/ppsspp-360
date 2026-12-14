@@ -195,8 +195,9 @@ void GEState::FastLoadBoneMatrix(u32 addr) {
 	row2.Store((float *)(dst + 4));
 	row3.Store((float *)(dst + 8));
 #else
+	const u32_le *srcLE = (const u32_le *)src;
 	for (int i = 0; i < 12; i++) {
-		dst[i] = src[i] << 8;
+		dst[i] = srcLE[i] << 8;
 	}
 #endif
 
