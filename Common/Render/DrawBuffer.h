@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "Common/Common.h"
+#include "Common/Swap.h"
 #include "Common/Data/Color/RGBAUtil.h"
 #include "Common/Render/TextureAtlas.h"
 #include "Common/Math/geom2d.h"
@@ -92,7 +93,13 @@ public:
 		vert->x = x;
 		vert->y = y;
 		vert->z = z;
-		vert->rgba = alpha_ == 1.0f ? color : alphaMul(color, alpha_);
+		uint32_t rgba = alpha_ == 1.0f ? color : alphaMul(color, alpha_);
+#if PPSSPP_BIG_ENDIAN
+		// The shader reads the color attribute as bytes in memory order (R8G8B8A8_UNORM), and a
+		// Color is packed 0xAABBGGRR, which is that order on little-endian only.
+		rgba = bswap32(rgba);
+#endif
+		vert->rgba = rgba;
 		vert->u = u;
 		vert->v = v;
 	}
