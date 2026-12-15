@@ -803,6 +803,13 @@ void RestoreDefault() {
 	SetDefaultKeyMap(DEFAULT_MAPPING_KEYBOARD, true);
 	SetDefaultKeyMap(DEFAULT_MAPPING_XINPUT, false);
 	SetDefaultKeyMap(DEFAULT_MAPPING_PAD, false);
+#elif PPSSPP_PLATFORM(XBOX360)
+	// The frontend's pad poller sends DEVICE_ID_XINPUT_0 (like Windows/XinputDevice),
+	// so load the XInput defaults - without them no mapping matches the pad and
+	// menu confirm / in-game buttons are dead (navigation still worked through
+	// axis emulation, which generates keyboard-device keys).
+	SetDefaultKeyMap(DEFAULT_MAPPING_KEYBOARD, true);
+	SetDefaultKeyMap(DEFAULT_MAPPING_XINPUT, false);
 #elif PPSSPP_PLATFORM(ANDROID)
 	// Autodetect a few common (and less common) devices
 	// Note that here we check the device name, not the controller name. We don't get
