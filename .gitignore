@@ -155,3 +155,6 @@ cmake-build-*/
 
 # Local game ISOs (kept out of the repo)
 *.iso
+
+# Built Xbox 360 xex binaries (kept locally next to the sources)
+Xbox360/*.xex
