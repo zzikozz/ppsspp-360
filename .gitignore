@@ -152,3 +152,6 @@ RAPrefs_PPSSPP.cfg
 cmake-build-*/
 
 /.vscode/
+
+# Local game ISOs (kept out of the repo)
+*.iso
