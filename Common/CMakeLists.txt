@@ -394,6 +394,15 @@ add_library(Common STATIC
 	${CMAKE_SOURCE_DIR}/ext/jpge/jpge.h
 )
 
+# Xbox 360 has no desktop Vulkan loader (vulkan4xenon is a separate thin3d backend),
+# so the Vulkan backend sources in Common are excluded.
+if(XBOX360)
+	get_target_property(_common_srcs Common SOURCES)
+	list(FILTER _common_srcs EXCLUDE REGEX "GPU/Vulkan/.*\\.cpp$")
+	list(FILTER _common_srcs EXCLUDE REGEX "VR/.*\\.cpp$")
+	set_target_properties(Common PROPERTIES SOURCES "${_common_srcs}")
+endif()
+
 if(LIBRETRO)
 	target_include_directories(Common PRIVATE ${CMAKE_SOURCE_DIR}/libretro/libretro-common/include)
 endif()

@@ -29,7 +29,12 @@
 #if PPSSPP_API(ANY_GL)
 #include "GPU/GLES/GPU_GLES.h"
 #endif
+#if !PPSSPP_PLATFORM(XBOX360)
 #include "GPU/Vulkan/GPU_Vulkan.h"
+#endif
+#if PPSSPP_PLATFORM(XBOX360)
+#include "GPU/Vulkan4Xenon/GPU_Vulkan4Xenon.h"
+#endif
 #include "GPU/Software/SoftGpu.h"
 #include "GPU/Null/GPU_Null.h"
 
@@ -65,7 +70,7 @@ static GPUCommon *CreateGPUCore(GPUCore gpuCore, GraphicsContext *ctx, Draw::Dra
 #else
 		return nullptr;
 #endif
-#if !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(UWP)
+#if !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 	case GPUCORE_VULKAN:
 		if (!ctx) {
 			// Can this happen?
@@ -74,6 +79,11 @@ static GPUCommon *CreateGPUCore(GPUCore gpuCore, GraphicsContext *ctx, Draw::Dra
 		}
 		return new GPU_Vulkan(ctx, draw);
 #endif
+#if PPSSPP_PLATFORM(XBOX360)
+	case GPUCORE_VULKAN4XENON:
+		// Xbox360: Vulkan4Xenon GPU backend driven by the v4x Draw::DrawContext.
+		return new GPU_Vulkan4Xenon(ctx, draw);
+#endif
 	case GPUCORE_METAL:
 #if PPSSPP_API(METAL)
 		return new GPU_Metal(ctx, draw);
@@ -81,7 +91,7 @@ static GPUCommon *CreateGPUCore(GPUCore gpuCore, GraphicsContext *ctx, Draw::Dra
 		return nullptr;
 #endif
 	case GPUCORE_NULL:
-		return CreateNullGPU(ctx);
+		return CreateNullGPU(ctx, draw);
 	default:
 		return nullptr;
 	}

@@ -1785,12 +1785,31 @@ bool TestCPUEquivalence() {
 	const char *seedStr = getenv("PPSSPP_CPUFUZZ_SEED");
 	const char *dumpPath = getenv("PPSSPP_CPUFUZZ_DUMP");
 	const char *classes = getenv("PPSSPP_CPUFUZZ_CLASSES");
+#if PPSSPP_PLATFORM(XBOX360)
+	const bool verbose = true;  // No env vars on console; per-case progress goes to the guest log.
+#else
 	const bool verbose = getenv("PPSSPP_CPUFUZZ_VERBOSE") != nullptr;
+#endif
 	const char *skipCores = getenv("PPSSPP_CPUFUZZ_SKIP");
 	g_fuzzUnknownPrefix = getenv("PPSSPP_CPUFUZZ_UNKNOWNPREFIX") != nullptr;
 	g_fuzzPrintBlocks = getenv("PPSSPP_CPUFUZZ_BLOCKS") != nullptr;
-	const int count = countStr ? atoi(countStr) : 2000;
-	const u64 firstSeed = seedStr ? strtoull(seedStr, nullptr, 10) : 1;
+	int count = countStr ? atoi(countStr) : 2000;
+	u64 firstSeed = seedStr ? strtoull(seedStr, nullptr, 10) : 1;
+#if PPSSPP_PLATFORM(XBOX360)
+	if (!countStr && !seedStr) {
+		// No env vars on console: bounded default, optionally driven by a host-written
+		// game:/ppsspp-fuzz.txt ("<seed> <count>") so each run is a fresh process/JIT pool.
+		count = 100;
+		if (FILE *f = fopen("game:/ppsspp-fuzz.txt", "r")) {
+			long long s = 1, c = 100;
+			if (fscanf(f, "%lld %lld", &s, &c) == 2) {
+				firstSeed = (u64)s;
+				count = (int)c;
+			}
+			fclose(f);
+		}
+	}
+#endif
 	g_fuzzOps.clear();
 	if (const char *ops = getenv("PPSSPP_CPUFUZZ_OPS")) {
 		std::string list = !strcmp(ops, "dot") ? "vdot,vhdp,vfad,vavg,vdet,vcrs,vmmul,v(h)tfm,vpfx" : ops;
@@ -1811,7 +1830,7 @@ bool TestCPUEquivalence() {
 	}
 	std::vector<u32> codeOverride;
 	const char *codeSeedStr = getenv("PPSSPP_CPUFUZZ_CODE_SEED");
-	const u64 codeSeed = codeSeedStr ? strtoull(codeSeedStr, nullptr, 10) : 0;
+	u64 codeSeed = codeSeedStr ? strtoull(codeSeedStr, nullptr, 10) : 0;
 	const std::vector<u32> noOverride;
 	auto overrideFor = [&](u64 seed) -> const std::vector<u32> & {
 		return codeSeed == 0 || codeSeed == seed ? codeOverride : noOverride;
@@ -1876,7 +1895,11 @@ bool TestCPUEquivalence() {
 
 	int failures[ARRAY_SIZE(cores)]{};
 	const char *reportsStr = getenv("PPSSPP_CPUFUZZ_REPORTS");
+#if PPSSPP_PLATFORM(XBOX360)
+	const int maxReports = reportsStr ? atoi(reportsStr) : 3;  // Minimizing is slow under emulation.
+#else
 	const int maxReports = reportsStr ? atoi(reportsStr) : 20;
+#endif
 	// Minimized differences by the name of their last instruction, which is usually the culprit.
 	std::map<std::string, int> culprits;
 	int reports = 0;
@@ -1892,12 +1915,25 @@ bool TestCPUEquivalence() {
 			}
 			++reports;
 			FuzzCase fc = GenerateFuzzCase(firstSeed + i, classes, overrideFor(firstSeed + i));
+#if PPSSPP_PLATFORM(XBOX360)
+			// Minimizing re-runs the JIT dozens of times per report; too slow under
+			// emulation. The full case + diff still identifies the wrong calculation.
+			std::vector<u32> code = fc.code;
+#else
 			std::vector<u32> code = MinimizeFuzzCase(cores[c], fc.code, fc.init);
+#endif
 			FuzzState a, b;
+#if PPSSPP_PLATFORM(XBOX360)
+			// Re-running under the JIT reuses pool VAs; Xenia may execute stale
+			// translations there. Diff the stored results instead.
+			a = ref;
+			b = results[(size_t)i * numCores + c];
+#else
 			mipsr4k.UpdateCore(CPUCore::INTERPRETER);
 			RunFuzzCase(code, fc.init, &a);
 			SwitchFuzzCore(cores[c]);
 			RunFuzzCase(code, fc.init, &b);
+#endif
 			std::string diff;
 			DiffFuzzStates(a, b, &diff);
 			// The last instruction that isn't a nop left by minimizing.

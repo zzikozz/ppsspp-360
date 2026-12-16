@@ -79,7 +79,20 @@ static bool Kirk1Verify(int i, int flipByte) {
 		u8 *all[3] = { hash, r, s };
 		all[flipByte / 20][flipByte % 20] ^= 0x10;
 	}
-	return kirk1_ecdsa_verify(hash, r, s) != 0;
+	// libkirk no longer exports kirk1_ecdsa_verify(); reproduce it: curve 1 (from
+	// kirk_engine.c) with the fixed kirk1 public key, then verify.
+	u8 p[20], a[20], b[20], n[21], gx[20], gy[20], pub[40];
+	FromHex(p, "ffffffffffffffff00000001ffffffffffffffff", 20);
+	FromHex(a, "ffffffffffffffff00000001fffffffffffffffc", 20);
+	FromHex(b, "65d1488c0359e234adc95bd3908014bd91a525f9", 20);
+	FromHex(n, "00ffffffffffffffff0001b5c617f290eae1dbad8f", 21);
+	FromHex(gx, "2259acee15489cb096a882f0ae1cf9fd8ee5f8fa", 20);
+	FromHex(gy, "604358456d0a1cb2908de90f27d75c82bec108c0", 20);
+	ecdsa_set_curve(p, a, b, n, gx, gy);
+	FromHex(pub, "ed9ce58234e61a53c685d64d51d0236bc3b5d4b9", 20);
+	FromHex(pub + 20, "049df1a075c0e04fb344858b61b79b69a63d2c39", 20);
+	ecdsa_set_pub(pub);
+	return ecdsa_verify(hash, r, s) != 0;
 }
 
 static int PointMul(KirkState *kirk, u8 out[0x28], const u8 scalar[0x14], const u8 point[0x28]) {

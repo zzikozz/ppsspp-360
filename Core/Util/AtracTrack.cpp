@@ -18,15 +18,11 @@ constexpr u32 WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
 constexpr u32 WAVE_FORMAT_AT3 = 0x270;
 
 static u16 Read16(const u8 *buffer, int offset) {
-	u16 value;
-	memcpy(&value, buffer + offset, sizeof(u16));
-	return value;
+	return (u16)buffer[offset] | ((u16)buffer[offset + 1] << 8);
 }
 
 static u32 Read32(const u8 *buffer, int offset) {
-	u32 value;
-	memcpy(&value, buffer + offset, sizeof(u32));
-	return value;
+	return (u32)buffer[offset] | ((u32)buffer[offset + 1] << 8) | ((u32)buffer[offset + 2] << 16) | ((u32)buffer[offset + 3] << 24);
 }
 
 // Old WAVE parser.
@@ -47,14 +43,6 @@ int AnalyzeAtracTrack(const u8 *buffer, u32 size, Track *track, std::string *err
 		ERROR_LOG(Log::ME, "Couldn't find RIFF header");
 		return SCE_ERROR_ATRAC_UNKNOWN_FORMAT;
 	}
-
-	struct RIFFFmtChunk {
-		u16 fmtTag;
-		u16 channels;
-		u32 samplerate;
-		u32 avgBytesPerSec;
-		u16 blockAlign;
-	};
 
 	u32 offset = 8;
 	track->firstSampleOffset = 0;
@@ -128,31 +116,31 @@ int AnalyzeAtracTrack(const u8 *buffer, u32 size, Track *track, std::string *err
 				return SCE_ERROR_ATRAC_UNKNOWN_FORMAT;
 			}
 
-			auto at3fmt = (const RIFFFmtChunk *)(buffer + offset);
-			if (chunkSize < 32 || (at3fmt->fmtTag == WAVE_FORMAT_EXTENSIBLE && chunkSize < 52)) {
+			const u16 fmtTag = Read16(buffer, offset);
+			if (chunkSize < 32 || (fmtTag == WAVE_FORMAT_EXTENSIBLE && chunkSize < 52)) {
 				*error = "AnalyzeTrack: fmt definition too small(%d)";
 				return SCE_ERROR_ATRAC_UNKNOWN_FORMAT;
 			}
 
-			if (at3fmt->fmtTag == WAVE_FORMAT_AT3)
+			if (fmtTag == WAVE_FORMAT_AT3)
 				track->codecType = PSP_CODEC_AT3;
-			else if (at3fmt->fmtTag == WAVE_FORMAT_EXTENSIBLE)
+			else if (fmtTag == WAVE_FORMAT_EXTENSIBLE)
 				track->codecType = PSP_CODEC_AT3PLUS;
 			else {
 				*error = "AnalyzeTrack: invalid fmt magic: %04x";
 				return SCE_ERROR_ATRAC_UNKNOWN_FORMAT;
 			}
-			track->channels = at3fmt->channels;
+			track->channels = Read16(buffer, offset + 2);
 			if (track->channels != 1 && track->channels != 2) {
 				*error = "AnalyzeTrack: unsupported channel count %d";
 				return SCE_ERROR_ATRAC_UNKNOWN_FORMAT;
 			}
-			if (at3fmt->samplerate != 44100) {
+			if (Read32(buffer, offset + 4) != 44100) {
 				*error = "AnalyzeTrack: unsupported sample rate %d";
 				return SCE_ERROR_ATRAC_UNKNOWN_FORMAT;
 			}
-			track->bitrate = at3fmt->avgBytesPerSec * 8;
-			track->bytesPerFrame = at3fmt->blockAlign;
+			track->bitrate = Read32(buffer, offset + 8) * 8;
+			track->bytesPerFrame = Read16(buffer, offset + 12);
 			if (track->bytesPerFrame == 0) {
 				*error = "invalid bytes per frame: %d";
 				return SCE_ERROR_ATRAC_UNKNOWN_FORMAT;
@@ -161,12 +149,12 @@ int AnalyzeAtracTrack(const u8 *buffer, u32 size, Track *track, std::string *err
 			// TODO: There are some format specific bytes here which seem to have fixed values?
 			// Probably don't need them.
 
-			if (at3fmt->fmtTag == WAVE_FORMAT_AT3) {  // 0x270
+			if (fmtTag == WAVE_FORMAT_AT3) {  // 0x270
 				// This is the offset to the jointStereo_ field.
 				track->jointStereo = Read16(buffer, offset + 24);
 				// Then there are more fields here.
 				u16 unknown1_2 = Read16(buffer, offset + 30);
-			} else if (at3fmt->fmtTag == WAVE_FORMAT_EXTENSIBLE) {
+			} else if (fmtTag == WAVE_FORMAT_EXTENSIBLE) {
 				// It's in an "Extensible" wave format. Let's read some more.
 			}
 			if (chunkSize > 16) {
@@ -350,17 +338,13 @@ int AnalyzeAA3Track(const u8 *buffer, u32 size, u32 fileSize, Track *track, std:
 }
 
 static inline u32 Read16(const u8 *base, int *offset) {
-	// Little-endian reliance.
-	u32 value = 0;
-	memcpy(&value, base + *offset, 2);
+	const u32 value = (u32)base[*offset] | ((u32)base[*offset + 1] << 8);
 	*offset += 2;
 	return value;
 }
 
 static inline u32 Read32(const u8 *base, int *offset) {
-	// Little-endian reliance.
-	u32 value = 0;
-	memcpy(&value, base + *offset, 4);
+	const u32 value = (u32)base[*offset] | ((u32)base[*offset + 1] << 8) | ((u32)base[*offset + 2] << 16) | ((u32)base[*offset + 3] << 24);
 	*offset += 4;
 	return value;
 }

@@ -17,11 +17,31 @@
 
 #pragma once
 
+#include <cstddef>
+
 #include "ppsspp_config.h"
 #include "Common/Common.h"
 #include "Common/CommonTypes.h"
+#include "Common/Swap.h"
 
 #define IS_LITTLE_ENDIAN (*(const u16 *)"\0\xff" >= 0x100)
+
+// Guest PCM samples are little-endian. Audio decoders produce native s16, so on a
+// big-endian host the decoded samples have to be swapped before they're read back
+// as guest 16-bit data. No-op on little-endian hosts. numSamples counts samples,
+// not bytes, and spans both channels.
+static inline void SwapGuestS16InPlace(u8 *data, size_t numSamples) {
+#ifdef COMMON_BIG_ENDIAN
+	for (size_t i = 0; i < numSamples; i++) {
+		const u8 tmp = data[i * 2];
+		data[i * 2] = data[i * 2 + 1];
+		data[i * 2 + 1] = tmp;
+	}
+#else
+	(void)data;
+	(void)numSamples;
+#endif
+}
 
 static inline u8 clamp_u8(int i) {
 #if PPSSPP_ARCH(ARM) && !defined(_MSC_VER)

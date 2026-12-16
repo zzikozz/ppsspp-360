@@ -73,8 +73,10 @@
 #include "GPU/GPUState.h"
 
 // These two are for pipeline analysis, maybe should move elsewhere.
+#if !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 #include "GPU/Vulkan/PipelineManagerVulkan.h"
 #include "GPU/Vulkan/GPU_Vulkan.h"
+#endif
 #include "UI/BaseScreens.h"
 #include "UI/DevScreens.h"
 #include "UI/MainScreen.h"
@@ -633,6 +635,7 @@ void ShaderListScreen::CreateTabs() {
 	}
 }
 
+#if !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 const bool IsSameExceptForShaders(const VulkanPipelineKey &a, const VulkanPipelineKey &b) {
 	return a.useHWTransform == b.useHWTransform && a.raster == b.raster && a.vtxFmtId == b.vtxFmtId;
 }
@@ -640,9 +643,10 @@ const bool IsSameExceptForShaders(const VulkanPipelineKey &a, const VulkanPipeli
 const bool IsSameExceptForVertexFormat(const VulkanPipelineKey &a, const VulkanPipelineKey &b) {
 	return a.useHWTransform == b.useHWTransform && a.raster == b.raster && a.vid == b.vid && a.fid == b.fid;
 }
+#endif
 
 void ShaderListScreen::AddPipelineAnalysis(UI::LinearLayout *tabContent) {
-#if !PPSSPP_PLATFORM(UWP)
+#if !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 	GPU_Vulkan *vgpu = dynamic_cast<GPU_Vulkan *>(gpu);
 	const PipelineManagerVulkan *pipelineManager = vgpu->GetPipelineManager();
 	// Collect all pipeline keys in a vector.

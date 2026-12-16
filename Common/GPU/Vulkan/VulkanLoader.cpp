@@ -17,6 +17,8 @@
 
 #include "ppsspp_config.h"
 
+#if !PPSSPP_PLATFORM(XBOX360)
+
 #include <vector>
 #include <string>
 #include <cstring>
@@ -1084,3 +1086,5 @@ void VulkanApplyCustomDriverEnvVars(AdrenoEnvVar envVars) {
 }
 
 const AdrenoEnvVarDef *GetAdrenoEnvVarDefs(int *count);
+
+#endif // !PPSSPP_PLATFORM(XBOX360)

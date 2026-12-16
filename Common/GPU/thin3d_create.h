@@ -26,6 +26,11 @@ class MetalRenderManager;
 
 namespace Draw {
 
+#if PPSSPP_PLATFORM(XBOX360)
+class Vulkan4XenonDrawContext;
+Vulkan4XenonDrawContext *T3DCreateVulkan4XenonContext();
+#endif
+
 DrawContext *T3DCreateGLContext(bool canChangeSwapInterval);
 
 #ifdef _WIN32

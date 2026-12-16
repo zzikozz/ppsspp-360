@@ -34,7 +34,11 @@ void Do(PointerWrap &p, tm &t);
 
 // This makes it a compile error if you forget to define DoState() on non-POD.
 // Which also can be a problem, for example struct tm is non-POD on linux, for whatever reason...
-template<typename T, bool isPOD = std::is_standard_layout<T>::value && std::is_trivial<T>::value, bool isPointer = std::is_pointer<T>::value>
+// On big-endian, structs holding u32_le/u16_le (swap_struct_t) are standard-layout but
+// non-trivial, so is_trivial is false and they'd be routed to DoClass (needs DoState).
+// Treat any standard-layout type as raw-serializable; polymorphic classes (with virtual
+// DoState) are not standard-layout, so they still use DoClass.
+template<typename T, bool isPOD = std::is_standard_layout<T>::value, bool isPointer = std::is_pointer<T>::value>
 struct DoHelper_ {
 	static void DoArray(PointerWrap &p, T *x, int count) {
 		for (int i = 0; i < count; ++i)

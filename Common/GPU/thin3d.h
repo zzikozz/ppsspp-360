@@ -234,6 +234,7 @@ enum class NativeObject {
 	CONTEXT_EX,
 	DEVICE,
 	DEVICE_EX,
+	QUEUE,
 	BACKBUFFER_COLOR_VIEW,
 	BACKBUFFER_DEPTH_VIEW,
 	BACKBUFFER_COLOR_TEX,
@@ -517,6 +518,7 @@ struct AttributeDesc {
 	int location;  // corresponds to semantic
 	DataFormat format;
 	int offset;
+	int binding = 0;  // vertex binding index (1 = CPU-lit stream on backends that split it)
 };
 
 struct InputLayoutDesc {

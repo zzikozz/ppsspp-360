@@ -23,4 +23,4 @@ class GraphicsContext;
 // A GPU that runs display lists (flow control, bounding boxes, matrices, block transfers, the vertex and
 // index pointers moving past each draw, and the GE timing) but draws nothing, and needs no thin3d context.
 // For measuring the CPU emulation without graphics work in the way (headless --graphics=null).
-GPUCommon *CreateNullGPU(GraphicsContext *gfxCtx);
+GPUCommon *CreateNullGPU(GraphicsContext *gfxCtx, Draw::DrawContext *draw = nullptr);

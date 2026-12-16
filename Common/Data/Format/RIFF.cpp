@@ -23,8 +23,10 @@ RIFFReader::~RIFFReader() {
 int RIFFReader::ReadInt() {
 	int value = 0;
 	if (data_ && pos_ < eof_ - 3) {
+		// RIFF integers are little-endian; decode byte-wise so big-endian
+		// hosts (PPC) read the same values (identical result on LE hosts).
+		value = (int)(data_[pos_] | (data_[pos_ + 1] << 8) | (data_[pos_ + 2] << 16) | ((unsigned)data_[pos_ + 3] << 24));
 		pos_ += 4;
-		memcpy(&value, data_ + pos_ - 4, 4);
 	}
 	return value;
 }

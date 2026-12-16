@@ -290,7 +290,17 @@ u32 GPUCommon::VideoRowBytesFrom(u32 addr, u32 rowBytes) const {
 	return covered;
 }
 
-void GPUCommon::NoteVideoRange(u32 addr, u32 size, u32 rowBytes) {
+GEBufferFormat GPUCommon::VideoFormatFrom(u32 addr) const {
+	addr &= 0x3FFFFFFF;
+	for (const VideoInfo &info : videos_) {
+		if (addr >= info.addr && addr < info.addr + info.size) {
+			return info.format;
+		}
+	}
+	return GE_FORMAT_INVALID;
+}
+
+void GPUCommon::NoteVideoRange(u32 addr, u32 size, u32 rowBytes, GEBufferFormat format) {
 	addr &= 0x3FFFFFFF;
 	// A game blits its video frame every displayed frame while waiting for the next one, so the
 	// same few buffers arrive over and over. Refresh the one we already have rather than stacking
@@ -300,10 +310,11 @@ void GPUCommon::NoteVideoRange(u32 addr, u32 size, u32 rowBytes) {
 			info.size = size;
 			info.flips = gpuStats.totals.numFlips;
 			info.rowBytes = rowBytes;
+			info.format = format;
 			return;
 		}
 	}
-	videos_.push_back({ addr, size, gpuStats.totals.numFlips, rowBytes });
+	videos_.push_back({ addr, size, gpuStats.totals.numFlips, rowBytes, format });
 }
 
 // So the list doesn't grow unboundedly, and a buffer reused for something else once the movie is
@@ -1767,7 +1778,10 @@ void GPUCommon::Execute_ViewMtxNum(u32 op, u32 diff) {
 	}
 
 	const int count = i;
+#if PPSSPP_TEMP_DIAG
+	{ static int vmLog = 0; if (vmLog < 24) { vmLog++; NOTICE_LOG(Log::G3D, "TEMP-DIAG viewmtxnum #%d op=%u fastLoad=%d count=%d view=[%g %g %g %g | %g %g]", vmLog, op & 0xF, (int)fastLoad, count, gstate.viewMatrix[0], gstate.viewMatrix[1], gstate.viewMatrix[2], gstate.viewMatrix[3], gstate.viewMatrix[5], gstate.viewMatrix[10]); } }
 	gstate.viewmtxnum = (GE_CMD_VIEWMATRIXNUMBER << 24) | ((op & 0xF) + count);
+#endif
 
 	// Skip over the loaded data, it's done now.
 	currentList->pc += count * 4;
@@ -1784,7 +1798,10 @@ void GPUCommon::Execute_ViewMtxData(u32 op, u32 diff) {
 		gstate_c.Dirty(DIRTY_VIEWMATRIX | DIRTY_WORLD_VIEW_PROJ_MATRIX | DIRTY_VIEW_PROJ_MATRIX | DIRTY_CULL_MATRIX);
 	}
 	num++;
+#if PPSSPP_TEMP_DIAG
+	{ static int vdLog = 0; if (vdLog < 24) { vdLog++; NOTICE_LOG(Log::G3D, "TEMP-DIAG viewmtxdata #%d num=%d newValBits=%08x view0=%g", vdLog, num - 1, newVal, gstate.viewMatrix[0]); } }
 	gstate.viewmtxnum = (GE_CMD_VIEWMATRIXNUMBER << 24) | (num & 0x00FFFFFF);
+#endif
 	gstate.viewmtxdata = GE_CMD_VIEWMATRIXDATA << 24;
 }
 
@@ -1992,7 +2009,10 @@ void GPUCommon::DoState(PointerWrap &p) {
 
 	Do<int>(p, dlQueue);
 	if (s >= 4) {
-		DoArray(p, dls, ARRAY_SIZE(dls));
+		// Note: on big-endian DisplayList is non-trivially-copyable, so DoArray would
+		// dispatch to DoClass (which needs DoState). Serialize the raw bytes instead,
+		// matching the little-endian POD path.
+		p.DoVoid(dls, sizeof(dls));
 	} else if (s >= 3) {
 		// This may have been saved with or without padding, depending on platform.
 		// We need to upconvert it to our consistently-padded struct.
@@ -2024,7 +2044,7 @@ void GPUCommon::DoState(PointerWrap &p) {
 	} else if (s >= 2) {
 		for (size_t i = 0; i < ARRAY_SIZE(dls); ++i) {
 			DisplayList_v2 oldDL;
-			Do(p, oldDL);
+			p.DoVoid(&oldDL, sizeof(oldDL));
 			// Copy over everything except the last, new member (stackAddr.)
 			memcpy(&dls[i], &oldDL, sizeof(DisplayList_v2));
 			dls[i].stackAddr = 0;
@@ -2033,7 +2053,7 @@ void GPUCommon::DoState(PointerWrap &p) {
 		// Can only be in read mode here.
 		for (size_t i = 0; i < ARRAY_SIZE(dls); ++i) {
 			DisplayList_v1 oldDL;
-			Do(p, oldDL);
+			p.DoVoid(&oldDL, sizeof(oldDL));
 			// On 32-bit, they're the same, on 64-bit oldDL is bigger.
 			memcpy(&dls[i], &oldDL, sizeof(DisplayList_v1));
 			// Fix the other fields.  Let's hope context wasn't important, it was a pointer.
@@ -2709,10 +2729,13 @@ bool GPUCommon::PerformWriteColorFromMemory(u32 dest, int size) {
 }
 
 void GPUCommon::PerformWriteFormattedFromMemory(u32 addr, int size, int frameWidth, GEBufferFormat format, int rectWidth) {
-	NoteVideoRange(addr, (u32)size, (u32)(rectWidth * BufferFormatBytesPerPixel(format)));
-	if (Memory::IsVRAMAddress(addr)) {
-		framebufferManager_->PerformWriteFormattedFromMemory(addr, size, frameWidth, format, rectWidth);
-	}
+	const u32 bpp = (u32)BufferFormatBytesPerPixel(format);
+	// sceMpeg/sceJpeg pass rectWidth = 0; the frame's row width is `width`.
+	const u32 rowBytes = rectWidth > 0 ? (u32)rectWidth * bpp : (u32)frameWidth * bpp;
+	NoteVideoRange(addr, (u32)size, rowBytes, format);
+	// FMV sceMpeg/sceJpeg decode into main RAM, not necessarily VRAM; the
+	// framebuffer manager must still see it. It checks for a matching VFB itself.
+	framebufferManager_->PerformWriteFormattedFromMemory(addr, size, frameWidth, format, rectWidth);
 	InvalidateCache(addr, size, GPU_INVALIDATE_SAFE);
 }
 

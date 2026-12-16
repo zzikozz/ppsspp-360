@@ -1145,7 +1145,7 @@ void GPUCommonHW::Execute_Prim(u32 op, u32 diff) {
 				// the first one's flags, so one crossing a Z plane after one that doesn't isn't clipped on the CPU.
 				_dbg_assert_((vertexType & GE_VTYPE_IDX_MASK) == GE_VTYPE_IDX_NONE);
 				const int maxVerts = Memory::MaxSizeAtAddress(gstate_c.vertexAddr) / decoder->VertexSize();
-				int commandsExecuted = drawEngineCommon_->ExtendNonIndexedPrim(src, stall, decoder, vertTypeID, clockwise, &bytesRead, isTriangle, flags, maxVerts);
+				int commandsExecuted = drawEngineCommon_->ExtendNonIndexedPrim((const uint32_t *)src, (const uint32_t *)stall, decoder, vertTypeID, clockwise, &bytesRead, isTriangle, flags, maxVerts);
 				if (!commandsExecuted) {
 					goto bail;
 				}

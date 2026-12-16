@@ -3,6 +3,12 @@
 
 #ifdef __cplusplus
 extern "C" {
+// block_size is a power of two within a sane range (from file/savestate).
+static inline int pgd_valid_block_size(u32 block_size) {
+	return block_size >= 16 && block_size <= 0x100000 && (block_size & (block_size - 1)) == 0;
+}
+
+int pgd_valid_block_size(u32 block_size);
 #endif
 
 typedef struct {
@@ -41,11 +47,6 @@ typedef struct {
 	u32 file_offset;
 }PGD_DESC;
 
-// block_size comes from the file (or a savestate). Reads mask with block_size - 1, so it must be a power of two.
-static inline int pgd_valid_block_size(u32 block_size) {
-	return block_size >= 16 && block_size <= 0x100000 && (block_size & (block_size - 1)) == 0;
-}
-
 
 // type:
 //      2: use fuse id
@@ -73,4 +74,5 @@ int pgd_close(PGD_DESC *pgd);
 
 #ifdef __cplusplus
 }
+int pgd_valid_block_size(u32 block_size);
 #endif

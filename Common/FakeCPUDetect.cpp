@@ -51,6 +51,15 @@ void CPUInfo::Detect()
 
 	HTT = false;
 	logical_cpu_count = 2;
+#if PPSSPP_PLATFORM(XBOX360)
+	// Xenon: 3 physical cores, 2 hardware threads each. Without real counts
+	// the ThreadManager gets a single compute worker.
+	strcpy(cpu_string, "Xenon");
+	strcpy(brand_string, "Xenon");
+	num_cores = 3;
+	logical_cpu_count = 2;
+	HTT = true;
+#endif
 }
 
 std::vector<std::string> CPUInfo::Features() {

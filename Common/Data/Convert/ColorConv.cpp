@@ -654,20 +654,36 @@ void ConvertBGRA5551ToABGR1555(u16 *dst, const u16 *src, u32 numPixels) {
 }
 
 static inline u32 premul_pixel_scalar(u32 px) {
+#if PPSSPP_BIG_ENDIAN
+	// The pixel was loaded from RGBA8888 bytes, so on a big-endian host its
+	// channels are reversed relative to the layout assumed below. Swap to
+	// little-endian layout on entry and back on return.
+	auto bswap = [](u32 v) { return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24); };
+	px = bswap(px);
+#endif
 	u32 r = (px) & 0xFFu;
 	u32 g = (px >> 8) & 0xFFu;
 	u32 b = (px >> 16) & 0xFFu;
 	u32 a = (px >> 24) & 0xFFu;
 
+#if PPSSPP_BIG_ENDIAN
+	if (a == 255) return bswap(px); // already fully opaque
+	if (a == 0) return 0; // transparent (r,g,b = 0)
+#else
 	if (a == 255) return px; // already fully opaque
 	if (a == 0)  return (a << 24); // transparent (r,g,b = 0)
+#endif
 
 	// Use (c*a + 128) * 257 >> 16  to approximate (c*a)/255 with good rounding
 	u32 ra = ((r * a + 128) * 257) >> 16;
 	u32 ga = ((g * a + 128) * 257) >> 16;
 	u32 ba = ((b * a + 128) * 257) >> 16;
 
+#if PPSSPP_BIG_ENDIAN
+	return bswap((a << 24) | (ba << 16) | (ga << 8) | ra);
+#else
 	return (a << 24) | (ba << 16) | (ga << 8) | ra;
+#endif
 }
 
 void ConvertRGBA8888ToPremulAlpha(u32 *dst, const u32 *src, u32 numPixels) {

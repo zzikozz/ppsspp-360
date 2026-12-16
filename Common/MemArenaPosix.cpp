@@ -174,7 +174,10 @@ u8* MemArena::Find4GBBase() {
 		return hardcoded_ptr;
 	}
 #elif defined(NO_MMAP)
-    void* base = std::malloc(0x0A000000);
+    void* base = std::malloc(0x0C000000);
+    if (!base) {
+        ERROR_LOG(Log::MemMap, "Failed to malloc 192 MB for the PSP memory arena");
+    }
     return static_cast<u8*>(base);
 #else
 	// Keep the range reserved and map the views over it, so nothing else can be allocated in the gaps

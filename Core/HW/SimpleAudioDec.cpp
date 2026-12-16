@@ -22,6 +22,7 @@
 #include "Core/Debugger/MemBlockInfo.h"
 #include "Core/HLE/FunctionWrappers.h"
 #include "Core/HW/SimpleAudioDec.h"
+#include "Core/Util/AudioFormat.h"
 #include "Core/HW/MediaEngine.h"
 #include "Core/HW/BufferQueue.h"
 #include "Core/HW/Atrac3Standalone.h"
@@ -479,6 +480,8 @@ u32 AuCtx::AuDecode(u32 pcmAddr) {
 		int outSamples = 0;
 		decoder->Decode(&sourcebuff[nextSync], (int)sourcebuff.size() - nextSync, &inbytesConsumed, 2, (int16_t *)outbuf, &outSamples);
 		outpcmbufsize = outSamples * 2 * sizeof(int16_t);
+		// Decoded samples are native s16; guest memory holds little-endian s16.
+		SwapGuestS16InPlace(outbuf, (size_t)outSamples * 2);
 
 		if (outpcmbufsize == 0) {
 			// Nothing was output, hopefully we're at the end of the stream.

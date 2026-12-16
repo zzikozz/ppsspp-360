@@ -200,7 +200,9 @@ bool System_GetPropertyBool(SystemProperty prop) {
 	}
 }
 void System_Notify(SystemNotification notification) {}
+#if !PPSSPP_PLATFORM(XBOX360)  // Xbox360/stubs.cpp provides this for the console test target.
 void System_PostUIMessage(UIMessage message, std::string_view param) {}
+#endif
 void System_RunOnMainThread(std::function<void()>) {}
 void System_AudioGetDebugStats(char *buf, size_t bufSize) { if (buf) buf[0] = '\0'; }
 void System_AudioClear() {}
@@ -228,7 +230,9 @@ PermissionStatus System_GetPermissionStatus(SystemPermission permission) { retur
 
 // TODO: To avoid having to define these here, these should probably be turned into system "requests".
 // To clear the secret entirely, just save an empty string.
+#if !PPSSPP_PLATFORM(XBOX360)  // Xbox360/stubs.cpp provides NativeSaveSecret for the console test target.
 bool NativeSaveSecret(std::string_view nameOfSecret, std::string_view data) { return false; }
+#endif
 std::string NativeLoadSecret(std::string_view nameOfSecret) { return ""; }
 
 #if PPSSPP_PLATFORM(ANDROID)
@@ -5235,7 +5239,9 @@ TestItem availableTests[] = {
 	TEST_ITEM(CLZ),
 	TEST_ITEM(MemMap),
 	TEST_ITEM(BlockShadow),
+#if !PPSSPP_PLATFORM(XBOX360)  // TestShaderGenerators.cpp needs the Vulkan headers.
 	TEST_ITEM(ShaderGenerators),
+#endif
 	TEST_ITEM(Path),
 	TEST_ITEM(OverlayHole),
 	TEST_ITEM(AndroidContentURI),
@@ -5344,6 +5350,18 @@ int main(int argc, const char *argv[]) {
 		}
 	}
 
+#if PPSSPP_PLATFORM(XBOX360)
+	// There is no shell to pass a test name on the console, and Xenia may not forward one,
+	// so a bare run does the JIT-vs-interpreter CPU equivalence diff.
+	if (!badArg && testsToRun.empty()) {
+		for (const auto &f : availableTests) {
+			if (!strcasecmp(f.name, "CPUEquivalence")) {
+				testsToRun.push_back(f);
+				break;
+			}
+		}
+	}
+#endif
 	if (testsToRun.empty() || badArg) {
 		fprintf(stderr, "You may select tests to run by passing one or more arguments, either \"all\" or one or more of the below.\n");
 		fprintf(stderr, "\n");

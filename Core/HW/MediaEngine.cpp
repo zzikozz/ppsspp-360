@@ -26,6 +26,7 @@
 #include "GPU/GPUState.h"  // Used by TextureDecoder.h when templates get instanced
 #include "GPU/Common/TextureDecoder.h"
 #include "Core/HW/SimpleAudioDec.h"
+#include "Core/Util/AudioFormat.h"
 
 #include <algorithm>
 
@@ -67,6 +68,8 @@ static AVPixelFormat getSwsFormat(int pspFormat)
 	}
 }
 
+constexpr int kMaxFFmpegLogRepeats = 8;
+
 void ffmpeg_logger(void *, int level, const char *format, va_list va_args) {
 	// We're still called even if the level doesn't match.
 	if (level > av_log_get_level())
@@ -95,7 +98,12 @@ void ffmpeg_logger(void *, int level, const char *format, va_list va_args) {
 		if (startsWith(tmp, "No accelerated colorspace") || startsWith(tmp, "SEI type 1 size 40 truncated at 36")) {
 			VERBOSE_LOG(Log::ME, "FF: %s", tmp);
 		} else {
-			INFO_LOG(Log::ME, "FF: %s", tmp);
+			// A broken stream can emit the same warning for every packet. Keep the first
+			// few occurrences without filling the log or slowing playback down.
+			const std::string key = std::string("ffmpeg:") + tmp;
+			if (Reporting::ShouldLogNTimes(key.c_str(), kMaxFFmpegLogRepeats)) {
+				INFO_LOG(Log::ME, "FF: %s", tmp);
+			}
 		}
 	}
 }
@@ -1128,10 +1136,14 @@ int MediaEngine::getAudioSamples(u32 bufferPtr) {
 		}
 
 		int inbytesConsumed = 0;
-		if (!m_audioContext->Decode(audioFrame, frameSize, &inbytesConsumed, 2, buffer, &outSamples)) {
+		bool decodeOk = m_audioContext->Decode(audioFrame, frameSize, &inbytesConsumed, 2, buffer, &outSamples);
+		if (!decodeOk) {
 			ERROR_LOG(Log::ME, "Audio (%s) decode failed during video playback", GetCodecName(m_audioType));
 		}
 		int outBytes = outSamples * sizeof(int16_t) * 2;
+		// Decoded samples are native s16; guest memory holds little-endian s16.
+		if (buffer != nullptr)
+			SwapGuestS16InPlace((u8 *)buffer, (size_t)outSamples * 2);
 
 		NotifyMemInfo(MemBlockFlags::WRITE, bufferPtr, outBytes, "VideoDecodeAudio");
 	}

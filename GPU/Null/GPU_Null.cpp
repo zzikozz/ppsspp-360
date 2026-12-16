@@ -294,7 +294,7 @@ bool GPU_Null::PerformMemorySet(u32 dest, u8 v, int size) {
 
 }  // namespace
 
-GPUCommon *CreateNullGPU(GraphicsContext *gfxCtx) {
+GPUCommon *CreateNullGPU(GraphicsContext *gfxCtx, Draw::DrawContext *draw) {
 #ifdef USE_CRT_DBG
 #undef new
 #endif

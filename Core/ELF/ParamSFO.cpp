@@ -188,7 +188,7 @@ bool ParamSFOData::ReadSFO(const u8 *paramsfo, size_t size) {
 		if (key.empty())
 			continue;  // Likely ran into a truncated PARAMSFO.
 
-		switch (indexTables[i].param_fmt) {
+		switch ((u32)indexTables[i].param_fmt) {
 		case 0x0404:
 			{
 				if (data_offset + 4 > size)

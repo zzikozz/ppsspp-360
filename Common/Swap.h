@@ -127,18 +127,15 @@ public:
 		return *this;
 	}
 
-	operator unsigned long() const { return (unsigned long)swap(); }
-	operator long() const { return (long)swap(); }	
-	operator s8() const { return (s8)swap(); }
-	operator u8() const { return (u8)swap(); }
-	operator s16() const { return (s16)swap(); }
-	operator u16() const { return (u16)swap(); }
-	operator s32() const { return (s32)swap(); }
-	operator u32() const { return (u32)swap(); }
-	operator s64() const { return (s64)swap(); }
-	operator u64() const { return (u64)swap(); }
-	operator float() const { return (float)swap(); }
-	operator double() const { return (double)swap(); }
+	// Single conversion to the underlying type. On big-endian (where u32_le etc. are
+	// this non-trivial type) the previous set of per-type operators made conversions
+	// ambiguous (e.g. `u32_le % s32`, `to_string(u32_le)`, `?:`, `swap + raw`). Converting
+	// only to T keeps every other target reachable via a standard conversion from T,
+	// with no ambiguity.
+	operator T() const { return swap(); }
+
+	// Contextual conversion to bool (exact match for `if`/`?:`/`&&`).
+	explicit operator bool() const { return swap() != 0; }
 
 	// +v
 	swapped_t operator +() const {
@@ -149,40 +146,11 @@ public:
 		return -swap();
 	}
 
-	// v / 5
-	swapped_t operator/(const swapped_t &i) const {
-		return swap() / i.swap();
-	}
-	template <typename S>
-	swapped_t operator/(const S &i) const {
-		return swap() / i;
-	}
-
-	// v * 5
-	swapped_t operator*(const swapped_t &i) const {
-		return swap() * i.swap();
-	}
-	template <typename S>
-	swapped_t operator*(const S &i) const {
-		return swap() * i;
-	}
-
-	// v + 5
-	swapped_t operator+(const swapped_t &i) const {
-		return swap() + i.swap();
-	}
-	template <typename S>
-	swapped_t operator+(const S &i) const {
-		return swap() + (T)i;
-	}
-	// v - 5
-	swapped_t operator-(const swapped_t &i) const {
-		return swap() - i.swap();
-	}
-	template <typename S>
-	swapped_t operator-(const S &i) const {
-		return swap() - (T)i;
-	}
+	// NOTE: binary arithmetic/bitwise member operators are intentionally omitted.
+	// On big-endian (where u32_le etc. are this non-trivial type) they are ambiguous
+	// with the free operator templates below for `raw OP swap` / `swap OP swap`.
+	// The implicit conversion to T plus the free operators cover those cases; compound
+	// assignments (+=, |=, ...) remain as members because they have no free counterpart.
 
 	// v += 5
 	swapped_t& operator+=(const swapped_t &i) {
@@ -301,13 +269,6 @@ public:
 		return ~swap();
 	}
 
-	swapped_t operator &(const swapped_t &b) const {
-		return swap() & b.swap();
-	}
-	template <typename S>
-	swapped_t operator &(const S &b) const {
-		return swap() & b;
-	}
 	swapped_t& operator &=(const swapped_t &b) {
 		value = swap(swap() & b.swap());
 		return *this;
@@ -318,13 +279,6 @@ public:
 		return *this;
 	}
 
-	swapped_t operator |(const swapped_t &b) const {
-		return swap() | b.swap();
-	}
-	template <typename S>
-	swapped_t operator |(const S &b) const {
-		return swap() | b;
-	}
 	swapped_t& operator |=(const swapped_t &b) {
 		value = swap(swap() | b.swap());
 		return *this;
@@ -335,13 +289,6 @@ public:
 		return *this;
 	}
 
-	swapped_t operator ^(const swapped_t &b) const {
-		return swap() ^ b.swap();
-	}
-	template <typename S>
-	swapped_t operator ^(const S &b) const {
-		return swap() ^ b;
-	}
 	swapped_t& operator ^=(const swapped_t &b) {
 		value = swap(swap() ^ b.swap());
 		return *this;

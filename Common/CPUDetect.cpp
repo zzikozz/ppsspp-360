@@ -464,6 +464,11 @@ void CPUInfo::Detect() {
 			logical_cpu_count = num / std::max(num_cores, 1);
 		}
 	}
+#elif PPSSPP_PLATFORM(XBOX360)
+	// Xenon has 3 physical cores with 2 hardware threads each. Without this,
+	// num_cores stays 0 and the ThreadManager gets no compute workers.
+	num_cores = 3;
+	logical_cpu_count = 2;
 #endif
 	if (logical_cpu_count <= 0)
 		logical_cpu_count = 1;

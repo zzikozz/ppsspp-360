@@ -88,7 +88,10 @@
     <Filter Include="Ext\libzip">
       <UniqueIdentifier>{0201ff27-4fa8-4cf3-bbb9-accfdc0c7046}</UniqueIdentifier>
     </Filter>
-    <Filter Include="MIPS\PPC">`r`n      <UniqueIdentifier>{865a490a-43aa-446d-b909-42d913268ecb}</UniqueIdentifier>`r`n    </Filter>`r`n    <Filter Include="MIPS\RiscV">
+    <Filter Include="MIPS\PPC">
+      <UniqueIdentifier>{865a490a-43aa-446d-b909-42d913268ecb}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="MIPS\RiscV">
       <UniqueIdentifier>{067e3128-3aaf-4ed1-b19e-bab11606abe7}</UniqueIdentifier>
     </Filter>
     <Filter Include="MIPS\LoongArch64">

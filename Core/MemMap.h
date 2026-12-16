@@ -128,7 +128,11 @@ enum {
 	// kernel and uncached mirrors onto the same entry, the way they share physical memory.
 	// Where address space is short, bits 28-29 are dropped too, so garbage PCs with those bits
 	// set alias real code instead of faulting.
-#if PPSSPP_ARCH(64BIT) && !PPSSPP_PLATFORM(IOS) && !PPSSPP_PLATFORM(SWITCH)
+#if PPSSPP_PLATFORM(XBOX360)
+	// The shadow is only used by the JIT (disabled on Xbox 360); keep it small
+	// so it fits in the console's 512 MB of RAM.
+	BLOCK_SHADOW_MASK = 0x03FFFFFF,
+#elif PPSSPP_ARCH(64BIT) && !PPSSPP_PLATFORM(IOS) && !PPSSPP_PLATFORM(SWITCH)
 	BLOCK_SHADOW_MASK = 0x3FFFFFFF,
 #else
 	BLOCK_SHADOW_MASK = 0x0FFFFFFF,
@@ -143,6 +147,28 @@ enum : u32 {
 	// interpreter, which keeps this offset in its arena empty.
 	BLOCK_SHADOW_HOOK_NO_JIT = 1,
 };
+
+#ifdef MASKED_PSP_MEMORY
+inline u8 *ArenaStrayPage() {
+	static u8 page[65536] = {};
+	return page;
+}
+
+// With NO_MMAP the arena is a plain malloc covering only the backed views (192 MB), while the
+// masked guest range spans more. Redirect masked addresses past the backed range to a dummy
+// zero page: the PSP bus answers stray reads harmlessly, and with no guard pages or fault
+// handler on such platforms they must not land past the allocation.
+inline u8 *ArenaPtr(u32 address) {
+#ifdef NO_MMAP
+	const u32 masked = address & MEMVIEW32_MASK;
+	if (masked >= 0x0C000000)
+		return ArenaStrayPage() + (masked & 0xFFFF);
+	return base + masked;
+#else
+	return base + (address & MEMVIEW32_MASK);
+#endif
+}
+#endif
 
 // One u32 per guest instruction, at the same byte offset as the instruction (after masking with
 // BLOCK_SHADOW_MASK). Holds the JIT's handle for the block starting there, 0 for none, or the
@@ -216,7 +242,7 @@ u32 ReadOrException_U32(const u32 _Address);
 
 inline u8* GetPointerWriteUnchecked(const u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	return (u8 *)(base + (address & MEMVIEW32_MASK));
+	return (u8 *)ArenaPtr(address);
 #else
 	return (u8 *)(base + address);
 #endif
@@ -224,7 +250,7 @@ inline u8* GetPointerWriteUnchecked(const u32 address) {
 
 inline const u8* GetPointerUnchecked(const u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	return (const u8 *)(base + (address & MEMVIEW32_MASK));
+	return (const u8 *)ArenaPtr(address);
 #else
 	return (const u8 *)(base + address);
 #endif
@@ -232,7 +258,7 @@ inline const u8* GetPointerUnchecked(const u32 address) {
 
 inline u64 ReadUnchecked_U64(const u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	return *(u64_le *)(base + (address & MEMVIEW32_MASK));
+	return *(u64_le *)ArenaPtr(address);
 #else
 	return *(u64_le *)(base + address);
 #endif
@@ -240,7 +266,7 @@ inline u64 ReadUnchecked_U64(const u32 address) {
 
 inline u32 ReadUnchecked_U32(const u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	return *(u32_le *)(base + (address & MEMVIEW32_MASK));
+	return *(u32_le *)ArenaPtr(address);
 #else
 	return *(u32_le *)(base + address);
 #endif
@@ -248,7 +274,7 @@ inline u32 ReadUnchecked_U32(const u32 address) {
 
 inline float ReadUnchecked_Float(const u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	return *(float_le *)(base + (address & MEMVIEW32_MASK));
+	return *(float_le *)ArenaPtr(address);
 #else
 	return *(float_le *)(base + address);
 #endif
@@ -274,7 +300,7 @@ inline u32 DepthMirrored16(u32 address) {
 inline u16 ReadUnchecked_U16(u32 address) {
 	address = DepthMirrored16(address);
 #ifdef MASKED_PSP_MEMORY
-	return *(u16_le *)(base + (address & MEMVIEW32_MASK));
+	return *(u16_le *)ArenaPtr(address);
 #else
 	return *(u16_le *)(base + address);
 #endif
@@ -282,7 +308,7 @@ inline u16 ReadUnchecked_U16(u32 address) {
 
 inline u8 ReadUnchecked_U8(const u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	return (*(u8 *)(base + (address & MEMVIEW32_MASK)));
+	return (*(u8 *)ArenaPtr(address));
 #else
 	return (*(u8 *)(base + address));
 #endif
@@ -290,7 +316,7 @@ inline u8 ReadUnchecked_U8(const u32 address) {
 
 inline void WriteUnchecked_U64(u64 data, u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	*(u64_le *)(base + (address & MEMVIEW32_MASK)) = data;
+	*(u64_le *)ArenaPtr(address) = data;
 #else
 	*(u64_le *)(base + address) = data;
 #endif
@@ -298,7 +324,7 @@ inline void WriteUnchecked_U64(u64 data, u32 address) {
 
 inline void WriteUnchecked_U32(u32 data, u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	*(u32_le *)(base + (address & MEMVIEW32_MASK)) = data;
+	*(u32_le *)ArenaPtr(address) = data;
 #else
 	*(u32_le *)(base + address) = data;
 #endif
@@ -306,7 +332,7 @@ inline void WriteUnchecked_U32(u32 data, u32 address) {
 
 inline void WriteUnchecked_Float(float data, u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	*(float_le *)(base + (address & MEMVIEW32_MASK)) = data;
+	*(float_le *)ArenaPtr(address) = data;
 #else
 	*(float_le *)(base + address) = data;
 #endif
@@ -315,7 +341,7 @@ inline void WriteUnchecked_Float(float data, u32 address) {
 inline void WriteUnchecked_U16(u16 data, u32 address) {
 	address = DepthMirrored16(address);
 #ifdef MASKED_PSP_MEMORY
-	*(u16_le *)(base + (address & MEMVIEW32_MASK)) = data;
+	*(u16_le *)ArenaPtr(address) = data;
 #else
 	*(u16_le *)(base + address) = data;
 #endif
@@ -323,7 +349,7 @@ inline void WriteUnchecked_U16(u16 data, u32 address) {
 
 inline void WriteUnchecked_U8(u8 data, u32 address) {
 #ifdef MASKED_PSP_MEMORY
-	(*(u8 *)(base + (address & MEMVIEW32_MASK))) = data;
+	(*(u8 *)ArenaPtr(address)) = data;
 #else
 	(*(u8 *)(base + address)) = data;
 #endif
@@ -348,7 +374,14 @@ struct AddressSpace {
 
 	u8 *GetPointerUnchecked(u32 address) const {
 #ifdef MASKED_PSP_MEMORY
+#if defined(NO_MMAP)
+		const u32 masked = address & MEMVIEW32_MASK;
+		if (masked >= 0x0C000000)
+			return ArenaStrayPage() + (masked & 0xFFFF);
+		return base + masked;
+#else
 		return base + (address & MEMVIEW32_MASK);
+#endif
 #else
 		return base + address;
 #endif
@@ -704,7 +737,7 @@ struct PSPPointer
 	inline T &operator*() const
 	{
 #ifdef MASKED_PSP_MEMORY
-		return *(T *)(Memory::base + (ptr & Memory::MEMVIEW32_MASK));
+		return *(T *)Memory::ArenaPtr(ptr);
 #else
 		return *(T *)(Memory::base + ptr);
 #endif
@@ -713,7 +746,7 @@ struct PSPPointer
 	inline const T &operator[](int i) const
 	{
 #ifdef MASKED_PSP_MEMORY
-		return *((T *)(Memory::base + (ptr & Memory::MEMVIEW32_MASK)) + i);
+		return *((T *)Memory::ArenaPtr(ptr) + i);
 #else
 		return *((const T *)(Memory::base + ptr) + i);
 #endif
@@ -722,7 +755,7 @@ struct PSPPointer
 	inline T &operator[](int i)
 	{
 #ifdef MASKED_PSP_MEMORY
-		return *((T *)(Memory::base + (ptr & Memory::MEMVIEW32_MASK)) + i);
+		return *((T *)Memory::ArenaPtr(ptr) + i);
 #else
 		return *((T *)(Memory::base + ptr) + i);
 #endif
@@ -731,7 +764,7 @@ struct PSPPointer
 	inline const T *operator->() const
 	{
 #ifdef MASKED_PSP_MEMORY
-		return (T *)(Memory::base + (ptr & Memory::MEMVIEW32_MASK));
+		return (T *)Memory::ArenaPtr(ptr);
 #else
 		return (const T *)(Memory::base + ptr);
 #endif
@@ -740,7 +773,7 @@ struct PSPPointer
 	inline T *operator->()
 	{
 #ifdef MASKED_PSP_MEMORY
-		return (T *)(Memory::base + (ptr & Memory::MEMVIEW32_MASK));
+		return (T *)Memory::ArenaPtr(ptr);
 #else
 		return (T *)(Memory::base + ptr);
 #endif
@@ -809,7 +842,7 @@ struct PSPPointer
 	inline operator T*()
 	{
 #ifdef MASKED_PSP_MEMORY
-		return (T *)(Memory::base + (ptr & Memory::MEMVIEW32_MASK));
+		return (T *)Memory::ArenaPtr(ptr);
 #else
 		return (T *)(Memory::base + ptr);
 #endif
@@ -818,7 +851,7 @@ struct PSPPointer
 	inline operator const T*() const
 	{
 #ifdef MASKED_PSP_MEMORY
-		return (const T *)(Memory::base + (ptr & Memory::MEMVIEW32_MASK));
+		return (const T *)Memory::ArenaPtr(ptr);
 #else
 		return (const T *)(Memory::base + ptr);
 #endif

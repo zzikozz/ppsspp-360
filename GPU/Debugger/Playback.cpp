@@ -596,7 +596,7 @@ void DumpExecute::Registers(u32 ptr, u32 sz) {
 		if (cmd == GE_CMD_CLEARMODE)
 			clearMode_ = ops[i] & 0xFFFF;
 		if (cmd == GE_CMD_PRIM || cmd == GE_CMD_BEZIER || cmd == GE_CMD_SPLINE) {
-			MarkDrawn(cmd == GE_CMD_PRIM ? ops[i] & 0x00FFFFFF : 0);
+			MarkDrawn(cmd == GE_CMD_PRIM ? (uint32_t)(ops[i] & 0x00FFFFFF) : 0);
 			prims_++;
 			if (g_drawLimit > 0 && prims_ > g_drawLimit)
 				ops[i] = GE_CMD_NOP << 24;

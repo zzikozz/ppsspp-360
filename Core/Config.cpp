@@ -87,6 +87,8 @@ std::string GPUBackendToString(GPUBackend backend) {
 		return "VULKAN";
 	case GPUBackend::METAL:
 		return "METAL";
+	case GPUBackend::VULKAN4XENON:
+		return "VULKAN4XENON";
 	}
 	// Intentionally not a default so we get a warning.
 	return "INVALID";
@@ -101,6 +103,8 @@ GPUBackend GPUBackendFromString(std::string_view backend) {
 		return GPUBackend::VULKAN;
 	if (equalsNoCase(backend, "METAL") || backend == "4")
 		return GPUBackend::METAL;
+	if (equalsNoCase(backend, "VULKAN4XENON") || backend == "5")
+		return GPUBackend::VULKAN4XENON;
 	return GPUBackend::OPENGL;
 }
 
@@ -627,7 +631,9 @@ static int DefaultGPUBackend() {
 		return (int)GPUBackend::VULKAN;
 	}
 
-#if PPSSPP_PLATFORM(UWP)
+#if PPSSPP_PLATFORM(XBOX360)
+	return (int)GPUBackend::VULKAN4XENON;
+#elif PPSSPP_PLATFORM(UWP)
 	return (int)GPUBackend::DIRECT3D11;
 #elif PPSSPP_PLATFORM(WINDOWS)
 	// On Win10, there's a good chance Vulkan will work by default.
@@ -700,7 +706,7 @@ int Config::NextValidBackend() {
 	if (failed.count((GPUBackend)iGPUBackend)) {
 		ERROR_LOG(Log::Config, "Graphics backend failed for %d, trying another", iGPUBackend);
 
-#if !PPSSPP_PLATFORM(UWP)
+#if !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 		if (!failed.count(GPUBackend::VULKAN) && VulkanMayBeAvailable()) {
 			return (int)GPUBackend::VULKAN;
 		}
@@ -760,6 +766,10 @@ bool Config::IsBackendEnabled(GPUBackend backend) {
 	if (backend == GPUBackend::METAL)
 		return false;
 #endif
+#if !PPSSPP_PLATFORM(XBOX360)
+	if (backend == GPUBackend::VULKAN4XENON)
+		return false;
+#endif
 
 #if !PPSSPP_API(ANY_GL)
 	if (backend == GPUBackend::OPENGL)
@@ -768,7 +778,7 @@ bool Config::IsBackendEnabled(GPUBackend backend) {
 	// VR is Vulkan only.
 	if (backend == GPUBackend::OPENGL && IsVREnabled())
 		return false;
-#if !PPSSPP_PLATFORM(SWITCH)
+#if !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(XBOX360)
 	// On normal boots, this is where the Vulkan driver gets loaded the first time, in this check.
 	// That's a bit weird actually. But at least the config is loaded.
 	if (backend == GPUBackend::VULKAN && !VulkanMayBeAvailable())
@@ -2156,9 +2166,14 @@ void Config::PostLoadCleanup() {
 	iGPUBackend = (int)GPUBackend::DIRECT3D11;
 #endif
 
+#if PPSSPP_PLATFORM(XBOX360)
+	// Enforce Vulkan4Xenon, the only backend this platform has.
+	iGPUBackend = (int)GPUBackend::VULKAN4XENON;
+#endif
+
 	// IsBackendEnabled below triggers a Vulkan driver load. So we must first apply the environment vars for custom drivers,
 	// so the environment variables are set on load. Not super pretty.
-#if !PPSSPP_PLATFORM(SWITCH)
+#if !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(XBOX360)
 	if (!g_Config.sCustomDriver.empty()) {
 		VulkanApplyCustomDriverEnvVars((AdrenoEnvVar)g_Config.iAdrenoEnvVars);
 	}

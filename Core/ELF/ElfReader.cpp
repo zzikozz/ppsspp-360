@@ -1077,7 +1077,7 @@ static bool CompanionElfMatchesModule(const std::string &data, u32 moduleSize, c
 	for (int i = 0; i < header->e_shnum; i++) {
 		const Elf32_Shdr *s = (const Elf32_Shdr *)(data.data() + header->e_shoff + (size_t)i * header->e_shentsize);
 		if (s->sh_addr)
-			top = std::max(top, s->sh_addr + s->sh_size);
+			top = std::max(top, (u32)(s->sh_addr + s->sh_size));
 	}
 	*why = "image size doesn't match the loaded module";
 	if (top > moduleSize || top + 0x1000 < moduleSize)
@@ -1106,7 +1106,7 @@ static int LoadSymbolsFromCompanion(const std::string &data, u32 moduleBase, u32
 		return 0;
 
 	const Elf32_Shdr *symtab = section(symtabIndex);
-	if (symtab->sh_link >= header->e_shnum || symtab->sh_entsize < sizeof(Elf32_Sym))
+	if ((u32)symtab->sh_link >= (u32)header->e_shnum || symtab->sh_entsize < sizeof(Elf32_Sym))
 		return 0;
 	const Elf32_Shdr *strtab = section(symtab->sh_link);
 	if ((size_t)symtab->sh_offset + symtab->sh_size > data.size())

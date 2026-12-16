@@ -46,6 +46,22 @@ set(GPU_VULKAN
 	Vulkan/VulkanUtil.h
 )
 
+# Vulkan4Xenon backend (Xbox 360). Mirrors GPU/Vulkan but uses the v4x Draw::DrawContext.
+set(GPU_VULKAN4XENON
+	Vulkan4Xenon/DrawEngineVulkan4Xenon.cpp
+	Vulkan4Xenon/DrawEngineVulkan4Xenon.h
+	Vulkan4Xenon/FramebufferManagerVulkan4Xenon.cpp
+	Vulkan4Xenon/FramebufferManagerVulkan4Xenon.h
+	Vulkan4Xenon/GPU_Vulkan4Xenon.cpp
+	Vulkan4Xenon/GPU_Vulkan4Xenon.h
+	Vulkan4Xenon/PipelineManagerVulkan4Xenon.cpp
+	Vulkan4Xenon/PipelineManagerVulkan4Xenon.h
+	Vulkan4Xenon/ShaderManagerVulkan4Xenon.cpp
+	Vulkan4Xenon/ShaderManagerVulkan4Xenon.h
+	Vulkan4Xenon/TextureCacheVulkan4Xenon.cpp
+	Vulkan4Xenon/TextureCacheVulkan4Xenon.h
+)
+
 set(GPU_D3D11
 	D3D11/DrawEngineD3D11.cpp
 	D3D11/DrawEngineD3D11.h
@@ -64,8 +80,16 @@ set(GPU_D3D11
 )
 
 # We build Vulkan even on Apple to avoid annoying build differences.
-set(GPU_IMPLS ${GPU_VULKAN})
-if(NOT NO_OPENGL)
+# Xbox 360 has no desktop Vulkan loader (vulkan4xenon is a separate thin3d backend),
+# so the Vulkan and GLES backends are excluded there.
+set(GPU_IMPLS)
+if(NOT XBOX360)
+	list(APPEND GPU_IMPLS ${GPU_VULKAN})
+endif()
+if(XBOX360)
+	list(APPEND GPU_IMPLS ${GPU_VULKAN4XENON})
+endif()
+if(NOT NO_OPENGL AND NOT XBOX360)
 	list(APPEND GPU_IMPLS ${GPU_GLES})
 endif()
 if(WIN32)

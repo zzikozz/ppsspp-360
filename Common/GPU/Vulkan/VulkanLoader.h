@@ -18,6 +18,7 @@
 #pragma once
 
 #include "ppsspp_config.h"
+#if !PPSSPP_PLATFORM(XBOX360)
 #include "Common/GPU/Vulkan/VulkanDriverVars.h"
 
 #if PPSSPP_PLATFORM(ANDROID)
@@ -300,3 +301,11 @@ void VulkanLoadDeviceFunctions(VkDevice device, const VulkanExtensions &enabledE
 void VulkanFree();
 
 const char *VulkanResultToString(VkResult res);
+
+#else
+
+// Xbox360: Vulkan4Xenon provides Vulkan symbols directly; no dynamic loader.
+#include "ext/vulkan/vulkan.h"
+#include <string>
+
+#endif // !PPSSPP_PLATFORM(XBOX360)

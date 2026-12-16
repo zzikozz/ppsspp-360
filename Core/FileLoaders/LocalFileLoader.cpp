@@ -215,12 +215,30 @@ size_t LocalFileLoader::ReadAt(s64 absolutePos, size_t bytes, size_t count, void
 		return retval < 0 ? 0 : (size_t)retval / bytes;
 	}
 #elif !defined(_WIN32)
+	// pread may return fewer bytes than requested (short read), especially through
+	// emulation/host layers with internal chunk caps. Loop until satisfied or EOF:
+	// callers (block devices, archive readers) assume a full read and would
+	// otherwise silently consume truncated/garbage data past the short point.
+	{
+		const size_t total = bytes * count;
+		size_t done = 0;
+		while (done < total) {
 #if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS < 64
-	ssize_t retval = pread64(fd_, data, bytes * count, absolutePos);
+			ssize_t retval = pread64(fd_, (u8 *)data + done, total - done, absolutePos + (off64_t)done);
 #else
-	ssize_t retval = pread(fd_, data, bytes * count, absolutePos);
+			ssize_t retval = pread(fd_, (u8 *)data + done, total - done, (off_t)(absolutePos + (s64)done));
 #endif
-	return retval < 0 ? 0 : (size_t)retval / bytes;
+			if (retval < 0) {
+				if (errno == EINTR)
+					continue;
+				break;
+			}
+			if (retval == 0)
+				break;
+			done += (size_t)retval;
+		}
+		return done / bytes;
+	}
 #else
 	DWORD read = -1;
 	OVERLAPPED offset = { 0 };

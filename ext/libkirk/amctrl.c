@@ -154,8 +154,7 @@ int sceDrmBBMacUpdate(KirkState *kirk, MAC_KEY *mkey, u8 *buf, int size)
 	int retv = 0, ksize, p, type;
 	u8 *kbuf;
 
-	// The key can live in guest memory (sceDrmBBMacUpdate), so pad_size can be anything.
-	if(mkey->pad_size<0 || mkey->pad_size>16){
+	if(mkey->pad_size>16){
 		retv = 0x80510302;
 		goto _exit;
 	}
@@ -205,7 +204,7 @@ int sceDrmBBMacFinal(KirkState *kirk, MAC_KEY *mkey, u8 *buf, u8 *vkey)
 	u8 *kbuf, tmp[16], tmp1[16];
 	u32 t0, v0, v1;
 
-	if(mkey->pad_size<0 || mkey->pad_size>16)
+	if(mkey->pad_size>16)
 		return 0x80510302;
 
 	code = (mkey->type==2)? 0x3A : 0x38;
@@ -610,8 +609,6 @@ PGD_DESC *pgd_open(KirkState *kirk, u8 *pgd_buf, int pgd_flag, u8 *pgd_vkey)
 	//DEBUG_LOG(Log::HLE, "Open PGD ...");
 
 	pgd = (PGD_DESC*)malloc(sizeof(PGD_DESC));
-	if (!pgd)
-		return NULL;
 	memset(pgd, 0, sizeof(PGD_DESC));
 
 	pgd->key_index = *(u32*)(pgd_buf+4);
@@ -676,15 +673,12 @@ PGD_DESC *pgd_open(KirkState *kirk, u8 *pgd_buf, int pgd_flag, u8 *pgd_vkey)
 	sceDrmBBCipherUpdate(kirk, &ckey, pgd_buf+0x30, 0x30);
 	sceDrmBBCipherFinal(&ckey);
 
-	pgd->data_size   = *(u32*)(pgd_buf+0x44);
-	pgd->block_size  = *(u32*)(pgd_buf+0x48);
-	pgd->data_offset = *(u32*)(pgd_buf+0x4c);
+	/* PGD_DESC is a host-side struct, so the little-endian fields of the PGD
+	   header are converted once here and kept as host values from here on. */
+	pgd->data_size   = kirk_le32(*(u32*)(pgd_buf+0x44));
+	pgd->block_size  = kirk_le32(*(u32*)(pgd_buf+0x48));
+	pgd->data_offset = kirk_le32(*(u32*)(pgd_buf+0x4c));
 	memcpy(pgd->dkey, pgd_buf+0x30, 16);
-
-	if(!pgd_valid_block_size(pgd->block_size)){
-		free(pgd);
-		return NULL;
-	}
 
 	pgd->align_size = (pgd->data_size+15)&~15;
 	pgd->table_offset = pgd->data_offset+pgd->align_size;
@@ -694,10 +688,6 @@ PGD_DESC *pgd_open(KirkState *kirk, u8 *pgd_buf, int pgd_flag, u8 *pgd_vkey)
 	pgd->file_offset = 0;
 	pgd->current_block = -1;
 	pgd->block_buf = (u8*)malloc(pgd->block_size*2);
-	if(pgd->block_buf==NULL){
-		free(pgd);
-		return NULL;
-	}
 
 	return pgd;
 }
@@ -728,3 +718,7 @@ int pgd_close(PGD_DESC *pgd)
 
 /*************************************************************/
 
+
+int pgd_valid_block_size(u32 block_size) {
+	return block_size >= 16 && block_size <= 0x100000 && (block_size & (block_size - 1)) == 0;
+}

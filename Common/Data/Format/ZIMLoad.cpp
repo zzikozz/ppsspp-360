@@ -59,9 +59,13 @@ int LoadZIMPtr(const uint8_t *zim, size_t datasize, int *width, int *height, int
 		ERROR_LOG(Log::IO, "Not a ZIM file");
 		return 0;
 	}
-	memcpy(width, zim + 4, 4);
-	memcpy(height, zim + 8, 4);
-	memcpy(flags, zim + 12, 4);
+	// ZIM stores these little-endian; read byte-wise so big-endian hosts (PPC) work.
+	auto readLE32 = [](const uint8_t *p) {
+		return (int)(p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned)p[3] << 24));
+	};
+	*width = readLE32(zim + 4);
+	*height = readLE32(zim + 8);
+	*flags = readLE32(zim + 12);
 
 	// Nothing we use is anywhere near this, and the data is often compressed, so the
 	// size is otherwise only bounded by how much memory a decompression bomb can claim.

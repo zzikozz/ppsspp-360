@@ -150,6 +150,16 @@ public:
 			ORI(rd, rd, value & 0xFFFF);
 		}
 	}
+	// Like LI32, but zero-extends into the full register. LI32's lis+ori sign-extends
+	// bit 31 into the upper half, which is a wild EA/branch target in 64-bit mode
+	// (compiled code loads pointers with lwz for this reason). Round-trips through
+	// 0(r1): LWZ zero-extends in both 32- and 64-bit modes. The caller must have a
+	// valid frame at r1 whose 0(r1) word is scratch (dispatcher/blocks do).
+	void LI32Z(PPCReg rd, u32 value) {
+		LI32(rd, value);
+		STW(rd, R1, 0);
+		LWZ(rd, R1, 0);
+	}
 	void LI64(PPCReg rd, u64 value) {
 		if (value <= 0xFFFFFFFFull && (value >> 31) == 0) {
 			LI32(rd, (u32)value);

@@ -3,10 +3,6 @@
 
 #include "kirk_common.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #define AES_KEY_LEN_128	(128)
 #define AES_KEY_LEN_192	(192)
 #define AES_KEY_LEN_256	(256)
@@ -37,6 +33,10 @@ typedef struct
 } AES_ctx;
 
 int rijndael_set_key(rijndael_ctx *, const u8 *, int);
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 int	rijndael_set_key_enc_only(rijndael_ctx *, const u8 *, int);
 void rijndael_decrypt(rijndael_ctx *, const u8 *, u8 *);
 void rijndael_encrypt(rijndael_ctx *, const u8 *, u8 *);
@@ -48,9 +48,10 @@ void AES_cbc_encrypt(AES_ctx *ctx, const u8 *src, u8 *dst, int size);
 void AES_cbc_decrypt(AES_ctx *ctx, const u8 *src, u8 *dst, int size);
 void AES_CMAC(AES_ctx *ctx, const unsigned char *input, int length, unsigned char *mac);
 
-int	rijndaelKeySetupEnc(u32 [], const u8 [], int);
-int	rijndaelKeySetupDec(u32 [], const u8 [], int);
-void rijndaelEncrypt(const u32 [], int, const u8 pt[16], u8 ct[16]);
+int	rijndaelKeySetupEnc(unsigned int [], const unsigned char [], int);
+int	rijndaelKeySetupDec(unsigned int [], const unsigned char [], int);
+void rijndaelEncrypt(const unsigned int [], int, const unsigned char [],
+	    unsigned char []);
 
 #ifdef __cplusplus
 }

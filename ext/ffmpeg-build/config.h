@@ -254,7 +254,11 @@
 #define HAVE_INLINE_ASM 0
 #define HAVE_SYMVER 0
 #define HAVE_YASM 0
+#if defined(__PPC__) || defined(__powerpc__) || defined(__PPC64__) || defined(__powerpc64__)
+#define HAVE_BIGENDIAN 1
+#else
 #define HAVE_BIGENDIAN 0
+#endif
 #define HAVE_FAST_UNALIGNED 0
 #define HAVE_INCOMPATIBLE_LIBAV_ABI 0
 #define HAVE_ALSA_ASOUNDLIB_H 0

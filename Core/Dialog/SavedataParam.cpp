@@ -763,7 +763,7 @@ int SavedataParam::DetermineCryptMode(const SceUtilitySavedataParam *param) cons
 		return 1;
 	}
 	const bool newHash = GetSDKMainVersion(sceKernelGetCompiledSdkVersion()) >= 4;
-	switch (param->secureVersion) {
+	switch ((u32)param->secureVersion) {
 	case 0: return newHash ? 5 : 3;
 	case 2: return 3;
 	case 3: return newHash ? 5 : 1;
