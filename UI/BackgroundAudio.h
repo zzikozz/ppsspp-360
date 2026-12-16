@@ -81,6 +81,9 @@ public:
 	~BackgroundAudio();
 
 	void SetGame(const Path &path);
+	// Public so the Xbox 360 boot path can hard-stop preview audio before
+	// PSP_InitStart (SetGame alone is a no-op for the already-selected game).
+	void Clear(bool hard);
 	void Update();
 	bool Play();
 
@@ -98,8 +101,6 @@ public:
 	double PreviewVideoTime(const Path &game, bool pmfHasAudio, double ownTime);
 
 private:
-	void Clear(bool hard);
-
 	enum {
 		// 0.5 ms buffer at 44.1 khz should be enough.
 		BUFSIZE = 22050,
