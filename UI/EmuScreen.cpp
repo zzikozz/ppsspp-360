@@ -320,6 +320,11 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 	CoreParameter coreParam{};
 	coreParam.cpuCore = (CPUCore)g_Config.iCpuCore;
 	coreParam.bUseVertexDecoderJit = System_GetPropertyBool(SYSPROP_CAN_JIT);
+#if PPSSPP_PLATFORM(XBOX360)
+	// The vertex decoder JIT has no PPC backend; the frontend also forces
+	// bVertexDecoderJit off in the config.
+	coreParam.bUseVertexDecoderJit = false;
+#endif
 	coreParam.gpuCore = GPUCORE_GLES;
 	switch (GetGPUBackend()) {
 	case GPUBackend::DIRECT3D11:
@@ -331,6 +336,11 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 #if !PPSSPP_PLATFORM(UWP)
 	case GPUBackend::VULKAN:
 		coreParam.gpuCore = GPUCORE_VULKAN;
+		break;
+#endif
+#if PPSSPP_PLATFORM(XBOX360)
+	case GPUBackend::VULKAN4XENON:
+		coreParam.gpuCore = GPUCORE_VULKAN4XENON;
 		break;
 #endif
 	case GPUBackend::METAL:
@@ -361,6 +371,17 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 	}
 	coreParam.pixelWidth = g_display.pixel_xres;
 	coreParam.pixelHeight = g_display.pixel_yres;
+
+	// Clean slate before booting from the menu: background work from the game
+	// browser (cache loaders, preview audio) is still running when a game is
+	// picked here. Autoboot has none of it and never crashes at the first
+	// thread switch during boot; stop it all before PSP_InitStart.
+#if PPSSPP_PLATFORM(XBOX360)
+	g_BackgroundAudio.SetGame(Path());
+	if (g_gameInfoCache) {
+		g_gameInfoCache->CancelAll();
+	}
+#endif
 
 	// PSP_InitStart can't really fail anymore, unless it's called at the wrong time. It just starts the loader thread.
 	if (!PSP_InitStart(coreParam)) {
