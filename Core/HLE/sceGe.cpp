@@ -66,6 +66,9 @@ public:
 	GeIntrHandler() : IntrHandler(PSP_GE_INTR) {}
 
 	bool run(PendingInterrupt& pend) override {
+#if PPSSPP_TEMP_DIAG
+		{ static int gc = 0; if (++gc <= 100 || (gc % 1000) == 0) NOTICE_LOG(Log::sceGe, "TEMP-DIAG geintr #%d pending=%d", gc, (int)ge_pending_cb.size()); }  // TEMP-DIAG
+#endif
 		if (ge_pending_cb.empty()) {
 			// sceGeBreak(1) got there first.  If interrupts were off, this one had already been raised.
 			DEBUG_LOG(Log::sceGe, "Ignoring GE interrupt, nothing pending anymore");
@@ -411,6 +414,9 @@ static int __GeSubIntrBase(int callbackId) {
 
 u32 sceGeListEnQueue(MIPSState *mips, u32 listAddress, u32 stallAddress, int callbackId, u32 optParamAddr) {
 	auto optParam = PSPPointer<PspGeListArgs>::Create(optParamAddr);
+#if PPSSPP_TEMP_DIAG
+	{ static int c = 0; if (++c <= 20 || (c % 1000) == 0) NOTICE_LOG(Log::sceGe, "TEMP-DIAG EnQueue #%d addr=%08x stall=%08x cbid=%08x ticks=%lld", c, listAddress, stallAddress, callbackId, (long long)CoreTiming::GetTicks(mips)); }  // TEMP-DIAG
+#endif
 
 	bool runList;
 	u32 listID = gpu->EnqueueList(listAddress, stallAddress, __GeSubIntrBase(callbackId), optParam, false, &runList);
@@ -432,9 +438,12 @@ u32 sceGeListEnQueue(MIPSState *mips, u32 listAddress, u32 stallAddress, int cal
 }
 
 u32 sceGeListEnQueueHead(MIPSState *mips, u32 listAddress, u32 stallAddress, int callbackId, u32 optParamAddr) {
+#if PPSSPP_TEMP_DIAG
+	{ static int c = 0; if (++c <= 20 || (c % 1000) == 0) NOTICE_LOG(Log::sceGe, "TEMP-DIAG EnQueueHead #%d addr=%08x stall=%08x cbid=%08x ticks=%lld", c, listAddress, stallAddress, callbackId, (long long)CoreTiming::GetTicks(mips)); }  // TEMP-DIAG
 	DEBUG_LOG(Log::sceGe,
 		"sceGeListEnQueueHead(addr=%08x, stall=%08x, cbid=%08x, param=%08x) ticks=%lld",
 		listAddress, stallAddress, callbackId, optParamAddr, (long long)CoreTiming::GetTicks(mips));
+#endif
 	auto optParam = PSPPointer<PspGeListArgs>::Create(optParamAddr);
 
 	bool runList;

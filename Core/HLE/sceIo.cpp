@@ -49,6 +49,7 @@
 #include "Core/HLE/sceChnnlsv.h"
 #include "Core/HW/Display.h"
 #include "Core/MIPS/MIPS.h"
+#include "ext/libkirk/amctrl.h"
 #include "Core/HW/MemoryStick.h"
 #include "Core/HW/AsyncIOManager.h"
 #include "Core/CoreTiming.h"

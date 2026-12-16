@@ -566,7 +566,7 @@ static void __GameModeNotify(u64 userdata, int cyclesLate) {
 					for (auto& gma : replicaGameModeAreas) {
 						if (IsMatch(gma.mac, sendermac)) {
 							DEBUG_LOG(Log::sceNet, "GameMode: Replica data Received %d bytes for Area #%d [%s]", bufsz, gma.id, mac2str(&sendermac).c_str());
-							memcpy(gma.data, gameModeBuffer, std::min(gma.size, bufsz));
+							memcpy(gma.data, gameModeBuffer, std::min(gma.size, (int)bufsz));
 							gma.dataUpdated = 1;
 							gma.updateTimestamp = CoreTiming::GetGlobalTimeUsScaled();
 							break;
@@ -1062,7 +1062,7 @@ int DoBlockingPdpRecv(AdhocSocketRequest& req, s64& result) {
 	}
 	pdpFillQueue(req.id);
 	uint16_t port = 0;
-	int ret = pdpTakeFromQueue(sock, req.remoteMAC, &port, req.buffer, req.length);
+	int ret = pdpTakeFromQueue(sock, req.remoteMAC, &port, (int*)req.buffer, (int*)req.length);
 	if (ret != 1) {
 		*req.remotePort = port;
 	}
@@ -2494,7 +2494,7 @@ int sceNetAdhocPdpRecv(MIPSState *mips, int id, void *addr, void * port, void *b
 						return hleLogVerbose(Log::sceNet, SCE_NET_ADHOC_ERROR_WOULD_BLOCK, "would block");
 					}
 					u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | pdpsocket.id;
-					return WaitBlockingAdhocSocket(threadSocketId, PDP_RECV, id, buf, len, timeout, saddr, sport, "pdp recv");
+					return WaitBlockingAdhocSocket(threadSocketId, PDP_RECV, id, (s32_le*)buf, (s32_le*)len, timeout, saddr, (u16_le*)sport, "pdp recv");
 				}
 				if (ret == SCE_NET_ADHOC_ERROR_NOT_ENOUGH_SPACE) {
 					return hleLogVerbose(Log::sceNet, ret, "not enough space");
@@ -3245,7 +3245,7 @@ int sceNetAdhocctlGetPeerInfo(MIPSState *mips, const char *mac, int size, u32 pe
 			SceNetAdhocctlPeerInfo * peer = findFriend(maddr);
 			if (peer != NULL && peer->last_recv != 0 && isPeerVisible(peer)) {
 				// Fake Receive Time
-				peer->last_recv = std::max(peer->last_recv, CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta);
+				peer->last_recv = std::max((u64)peer->last_recv, (u64)(CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta));
 
 				buf->next = 0;
 				buf->nickname = peer->nickname;
@@ -4468,7 +4468,7 @@ static int sceNetAdhocPtpSend(MIPSState *mips, int id, u32 dataAddr, u32 dataSiz
 							return hleLogVerbose(Log::sceNet, SCE_NET_ADHOC_ERROR_WOULD_BLOCK, "send buffer full");
 						}
 						u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | ptpsocket.id;
-						return WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (void *)data, len, timeout, nullptr, nullptr, "ptp send");
+						return WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (s32_le*)data, (s32_le*)len, timeout, nullptr, nullptr, "ptp send");
 					}
 					return Transport().PtpSend(id, data, len, timeout, flag);
 				}
@@ -4981,7 +4981,7 @@ void __NetTriggerCallbacks()
 				args[2] = it->second.argument;
 				AfterAdhocMipsCall* after = (AfterAdhocMipsCall*)__KernelCreateAction(actionAfterAdhocMipsCall);
 				after->SetData(it->first, flags, args[2]);
-				hleEnqueueCall(it->second.entryPoint, 3, args, after);
+				hleEnqueueCall(it->second.entryPoint, 3, (const u32*)args, after);
 			}
 			adhocctlEvents.pop_front();
 			adhocctlDeliveringError = error;
@@ -5187,7 +5187,7 @@ static int sceNetAdhocctlGetPeerList(MIPSState *mips, u32 sizeAddr, u32 bufAddr)
 						if (isPeerVisible(peer)) {
 							// Faking Last Receive Time
 							if (peer->last_recv != 0)
-								peer->last_recv = std::max(peer->last_recv, CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta);
+				peer->last_recv = std::max((u64)peer->last_recv, (u64)(CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta));
 
 							// Copy Peer Info
 							buf[discovered].nickname = peer->nickname;
@@ -5242,7 +5242,7 @@ static int sceNetAdhocctlGetAddrByName(MIPSState *mips, const char *nickName, u3
 	memcpy(nckName, nickName, ADHOCCTL_NICKNAME_LEN); // Copied to null-terminated var to prevent unexpected behaviour on Logs
 	nckName[ADHOCCTL_NICKNAME_LEN - 1] = 0;
 
-	WARN_LOG_REPORT_ONCE(sceNetAdhocctlGetAddrByName, Log::sceNet, "UNTESTED sceNetAdhocctlGetAddrByName(%s, [%08x]=%d/%zu, %08x) at %08x", nckName, sizeAddr, buflen ? *buflen : -1, sizeof(SceNetAdhocctlPeerInfoEmu), bufAddr, mips->pc);
+	WARN_LOG_REPORT_ONCE(sceNetAdhocctlGetAddrByName, Log::sceNet, "UNTESTED sceNetAdhocctlGetAddrByName(%s, [%08x]=%d/%zu, %08x) at %08x", nckName, sizeAddr, buflen ? (int)*buflen : -1, sizeof(SceNetAdhocctlPeerInfoEmu), bufAddr, mips->pc);
 
 	// Library initialized
 	if (netAdhocctlInited)
@@ -5291,7 +5291,7 @@ static int sceNetAdhocctlGetAddrByName(MIPSState *mips, const char *nickName, u3
 						if (peer->last_recv != 0 && strncmp((char *)&peer->nickname.data, nickName, ADHOCCTL_NICKNAME_LEN) == 0)
 						{
 							// Fake Receive Time
-							peer->last_recv = std::max(peer->last_recv, CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta);
+							peer->last_recv = std::max((u64)peer->last_recv, (u64)(CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta));
 
 							// Copy Peer Info
 							buf[discovered].nickname = peer->nickname;
@@ -5849,7 +5849,7 @@ int sceNetAdhocDiscoverUpdate(MIPSState *mips) {
 			case DiscoverPhase::Start:
 				discoverPhase = DiscoverPhase::Scanning;
 				delay = DiscoverRandomDelay();
-				discoverDeadline = now + (u64)(param ? param->timeoutSec : 0) * 1000000;
+				discoverDeadline = now + (u64)(param ? (u32)param->timeoutSec : 0) * 1000000;
 				break;
 			case DiscoverPhase::Scanning:
 				discoverPhase = DiscoverPhase::Hosting;

@@ -169,8 +169,8 @@ KernelObject *__KernelAlarmObject() {
 // for a while, when it counts from now instead of firing to catch up (threads/alarm/alarm).
 void __KernelScheduleAlarm(PSPAlarm *alarm, u64 micro) {
 	const u64 now = CoreTiming::GetGlobalTimeUs();
-	alarm->alm.schedule = alarm->alm.schedule + micro > now ? alarm->alm.schedule + micro : now + micro;
-	CoreTiming::ScheduleEvent(usToCycles(alarm->alm.schedule - now), alarmTimer, alarm->GetUID());
+	alarm->alm.schedule = ((u64)alarm->alm.schedule + micro > now) ? (u64)alarm->alm.schedule + micro : now + micro;
+	CoreTiming::ScheduleEvent(usToCycles((u64)(alarm->alm.schedule - now)), alarmTimer, alarm->GetUID());
 }
 
 static SceUID __KernelSetAlarm(u64 micro, u32 handlerPtr, u32 commonPtr)

@@ -51,11 +51,11 @@ static u32 sceP3daBridgeCore(u32 p3daCoreAddr, u32 channelsNum, u32 samplesNum, 
 		memset(outbuf, 0, samplesNum * sizeof(s16) * 2);
 		for (u32 k = 0; k < channelsNum; k++) {
 			u32 inaddr = Memory::ReadUnchecked_U32(inputAddr + k * 4);
-			const s16 *inbuf = (const s16 *)Memory::GetPointerUnchecked(inaddr);
+			const s16_le *inbuf = (const s16_le *)Memory::GetPointerUnchecked(inaddr);
 			if (!inbuf)
 				continue;
 			for (u32 i = 0; i < samplesNum; i++) {
-				s16 sample = inbuf[i] >> scaleval;
+				s16 sample = (s16)((s16)inbuf[i] >> scaleval);
 				outbuf[i*2] += sample;
 				outbuf[i*2 + 1] += sample;
 			}

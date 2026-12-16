@@ -3353,6 +3353,10 @@ void __KernelSwitchContext(PSPThread *target, const char *reason) {
 		__SetCurrentThread(NULL, 0, NULL);
 	}
 
+#if PPSSPP_TEMP_DIAG
+	{ static int sc = 0; if ((++sc <= 200 || (sc % 1000) == 0) && target) NOTICE_LOG(Log::sceKernel, "TEMP-DIAG switch #%d to %s pc=%08x reason=%s", sc, target->nt.name, currentMIPS->pc, reason ? reason : "?"); }  // TEMP-DIAG
+#endif
+
 	const bool fromIdle = oldUID == threadIdleID[0] || oldUID == threadIdleID[1];
 	const bool toIdle = currentThread == threadIdleID[0] || currentThread == threadIdleID[1];
 #if DEBUG_LEVEL <= MAX_LOGLEVEL || DEBUG_LOG == NOTICE_LOG
@@ -3723,7 +3727,10 @@ static void __KernelRunCallbackOnThread(SceUID cbId, PSPThread *thread, bool res
 		return;
 	}
 
+#if PPSSPP_TEMP_DIAG
+	{ static int rc = 0; if (++rc <= 100 || (rc % 1000) == 0) NOTICE_LOG(Log::sceKernel, "TEMP-DIAG runcb #%d cbId=%08x entry=%08x thread=%s", rc, cbId, cb->nc.entrypoint, thread->nt.name); }  // TEMP-DIAG
 	DEBUG_LOG(Log::sceKernel, "__KernelRunCallbackOnThread: Turning callback %i into pending mipscall", cbId);
+#endif
 
 	// Alright, we're on the right thread
 	// Should save/restore wait state?
@@ -3917,6 +3924,9 @@ bool __KernelInCallback()
 
 void __KernelNotifyCallback(SceUID cbId, int notifyArg)
 {
+#if PPSSPP_TEMP_DIAG
+	{ static int nc = 0; if (++nc <= 100 || (nc % 1000) == 0) NOTICE_LOG(Log::sceKernel, "TEMP-DIAG notifycb #%d cbId=%08x arg=%d", nc, cbId, notifyArg); }  // TEMP-DIAG
+#endif
 	u32 error;
 
 	PSPCallback *cb = kernelObjects.Get<PSPCallback>(cbId, error);
@@ -3965,7 +3975,7 @@ std::vector<DebugThreadInfo> GetThreadsInfo() {
 		info.id = uid;
 		strncpy(info.name,t->GetName(),KERNELOBJECT_MAX_NAME_LENGTH);
 		info.name[KERNELOBJECT_MAX_NAME_LENGTH] = 0;
-		info.status = (ThreadStatus)t->nt.status;
+		info.status = (ThreadStatus)(u32)t->nt.status;
 		info.entrypoint = t->nt.entrypoint;
 		info.initialStack = t->nt.initialStack;
 		info.stackSize = (u32)t->nt.stackSize;

@@ -565,18 +565,18 @@ static int Replace_gta_dl_write_matrix(MIPSState *mips) {
 	_mm_store_ss((float *)(dest + 11), _mm_castsi128_ps(m3));
 #else
 	// Bit tricky to SIMD (note the offsets) but should be doable if not perfect
-	dest[0] = matrix | (src[0] >> 8);
-	dest[1] = matrix | (src[1] >> 8);
-	dest[2] = matrix | (src[2] >> 8);
-	dest[3] = matrix | (src[4] >> 8);
-	dest[4] = matrix | (src[5] >> 8);
-	dest[5] = matrix | (src[6] >> 8);
-	dest[6] = matrix | (src[8] >> 8);
-	dest[7] = matrix | (src[9] >> 8);
-	dest[8] = matrix | (src[10] >> 8);
-	dest[9] = matrix | (src[12] >> 8);
-	dest[10] = matrix | (src[13] >> 8);
-	dest[11] = matrix | (src[14] >> 8);
+	dest[0] = matrix | (u32)(src[0] >> 8);
+	dest[1] = matrix | (u32)(src[1] >> 8);
+	dest[2] = matrix | (u32)(src[2] >> 8);
+	dest[3] = matrix | (u32)(src[4] >> 8);
+	dest[4] = matrix | (u32)(src[5] >> 8);
+	dest[5] = matrix | (u32)(src[6] >> 8);
+	dest[6] = matrix | (u32)(src[8] >> 8);
+	dest[7] = matrix | (u32)(src[9] >> 8);
+	dest[8] = matrix | (u32)(src[10] >> 8);
+	dest[9] = matrix | (u32)(src[12] >> 8);
+	dest[10] = matrix | (u32)(src[13] >> 8);
+	dest[11] = matrix | (u32)(src[14] >> 8);
 #endif
 
 	(*ptr) += 0x30;
@@ -659,7 +659,7 @@ static int Replace_dl_write_matrix(MIPSState *mips) {
 		vst1q_u32(dlPtr + 12, m3);
 #endif
 		for (int i = 0; i < count; i++) {
-			dest[i] = matrix | (src[i] >> 8);
+			dest[i] = matrix | (u32)(src[i] >> 8);
 		}
 #endif
 	} else {
@@ -683,18 +683,18 @@ static int Replace_dl_write_matrix(MIPSState *mips) {
 		_mm_store_ss((float *)(dest + 11), _mm_castsi128_ps(m3));
 #else
 		// Bit tricky to SIMD (note the offsets) but should be doable if not perfect
-		dest[0] = matrix | (src[0] >> 8);
-		dest[1] = matrix | (src[1] >> 8);
-		dest[2] = matrix | (src[2] >> 8);
-		dest[3] = matrix | (src[4] >> 8);
-		dest[4] = matrix | (src[5] >> 8);
-		dest[5] = matrix | (src[6] >> 8);
-		dest[6] = matrix | (src[8] >> 8);
-		dest[7] = matrix | (src[9] >> 8);
-		dest[8] = matrix | (src[10] >> 8);
-		dest[9] = matrix | (src[12] >> 8);
-		dest[10] = matrix | (src[13] >> 8);
-		dest[11] = matrix | (src[14] >> 8);
+		dest[0] = matrix | (u32)(src[0] >> 8);
+		dest[1] = matrix | (u32)(src[1] >> 8);
+		dest[2] = matrix | (u32)(src[2] >> 8);
+		dest[3] = matrix | (u32)(src[4] >> 8);
+		dest[4] = matrix | (u32)(src[5] >> 8);
+		dest[5] = matrix | (u32)(src[6] >> 8);
+		dest[6] = matrix | (u32)(src[8] >> 8);
+		dest[7] = matrix | (u32)(src[9] >> 8);
+		dest[8] = matrix | (u32)(src[10] >> 8);
+		dest[9] = matrix | (u32)(src[12] >> 8);
+		dest[10] = matrix | (u32)(src[13] >> 8);
+		dest[11] = matrix | (u32)(src[14] >> 8);
 #endif
 	}
 

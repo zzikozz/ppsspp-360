@@ -472,5 +472,8 @@ public:
 	}
 	void Clear() {}
 	bool IsInSpace(const u8 *ptr) const { return false; }
+	// Mirrors CodeBlock::GetSpaceLeft so callers that check it (tests) compile on archs
+	// without a vertex decoder JIT; there is no code space to run out of.
+	size_t GetSpaceLeft() const { return (size_t)-1; }
 };
 #endif

@@ -50,10 +50,10 @@ private:
 
 // PowerPC (Xbox 360 / Xenon) native IR backend.
 //
-// Scaffolding: every CompIR_* is routed to CompIR_Generic, which emits a call to
+// Native lowering for integer ops, memory, compares, shifts and linked exits; every
+// other CompIR_* falls back to CompIR_Generic, which emits a call to
 // IRNativeBackend::DoIRInst for the IR instruction, preserving correctness while sharing
-// all of IRJit's frontend, block table, and linking. Block linking is disabled; exits go
-// to the dispatcher. Native ops can be filled in per CompIR_* afterwards.
+// all of IRJit's frontend, block table, and linking.
 class PPCJitBackend : public PPCCodeBlock, public IRNativeBackend {
 public:
 	PPCJitBackend(JitOptions &jo);
@@ -75,6 +75,7 @@ protected:
 
 private:
 	void CallCpp(const void *func);
+	void CallCppNoFlushDiag(const void *func);  // TEMP-DIAG
 
 	// Native integer + memory helpers (PPCJit.cpp)
 	void FlushAll();
@@ -93,7 +94,7 @@ private:
 	void WriteConstExit(uint32_t pc);
 	void OverwriteExit(int srcOffset, int len, int block_num) override;
 
-	// ---- CompIR_* : all fall back to CompIR_Generic ----
+	// ---- CompIR_* : native integer/memory/exits below; the rest fall back to CompIR_Generic ----
 
 	// Native + linked exits, integer, memory; all other ops below fall back to CompIR_Generic.
 	void CompIR_Basic(IRInst inst) override;

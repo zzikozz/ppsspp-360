@@ -282,7 +282,7 @@ int RelayTransport::PtpSendNow(int id, const char *data, int len) {
 int RelayTransport::DoBlockingPtpSend(AdhocSocketRequest &req, s64 &result) {
 	auto sock = adhocSockets[req.id - 1];
 	auto& ptpsocket = sock->data.ptp;
-	int ret = ptp_send_postoffice(req.id - 1, req.buffer, req.length);
+	int ret = ptp_send_postoffice(req.id - 1, (int*)req.buffer, (int*)req.length);
 	if (ret == 0) {
 		// sent
 		// Set to Established on successful Send when an attempt to Connect was initiated
@@ -439,7 +439,7 @@ static int ptp_recv_postoffice(int idx, void *data, int *len) {
 
 int RelayTransport::DoBlockingPtpRecv(AdhocSocketRequest &req, s64 &result) {
 	auto& ptpsocket = adhocSockets[req.id - 1]->data.ptp;
-	int ret = ptp_recv_postoffice(req.id - 1, req.buffer, req.length);
+	int ret = ptp_recv_postoffice(req.id - 1, (int*)req.buffer, (int*)req.length);
 	if (ret == 0) {
 		// we got data
 		result = 0;
@@ -682,7 +682,7 @@ static int ptp_accept_postoffice(int idx, SceNetEtherAddr *saddr, uint16_t *spor
 }
 
 int RelayTransport::DoBlockingPtpAccept(AdhocSocketRequest &req, s64 &result) {
-	int ret = ptp_accept_postoffice(req.id - 1, req.remoteMAC, req.remotePort);
+	int ret = ptp_accept_postoffice(req.id - 1, req.remoteMAC, (uint16_t*)req.remotePort);
 	if (ret >= 0) {
 		result = ret;
 		return 0;
@@ -1003,7 +1003,7 @@ int RelayTransport::PtpAccept(int id, SceNetEtherAddr *addr, uint16_t *port, int
 	if (flag == 0) {
 		// Simulate blocking behaviour with non-blocking socket
 		u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | adhocSockets[id - 1]->data.ptp.id;
-		return WaitBlockingAdhocSocket(threadSocketId, PTP_ACCEPT, id, nullptr, nullptr, timeout, addr, port, "ptp accept");
+		return WaitBlockingAdhocSocket(threadSocketId, PTP_ACCEPT, id, nullptr, nullptr, timeout, (SceNetEtherAddr*)addr, (u16_le*)port, "ptp accept");
 	}
 	// Prevent spamming Debug Log with retries of non-bocking socket
 	VERBOSE_LOG(Log::sceNet, "sceNetAdhocPtpAccept[%i]: Socket Error (%i)", id, EAGAIN);
@@ -1114,7 +1114,7 @@ int RelayTransport::PtpSend(int id, const char *data, int *len, int timeout, int
 
 	// Simulate blocking behaviour with non-blocking socket
 	u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | ptpsocket.id;
-	return WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (void*)data, len, timeout, nullptr, nullptr, "ptp send");
+	return WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (s32_le*)data, (s32_le*)len, timeout, nullptr, nullptr, "ptp send");
 }
 
 int RelayTransport::PtpRecv(int id, void *buf, int *len, int timeout, int flag) {
@@ -1137,7 +1137,7 @@ int RelayTransport::PtpRecv(int id, void *buf, int *len, int timeout, int flag) 
 	if (flag == 0) {
 		// Simulate blocking behaviour with non-blocking socket
 		u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | ptpsocket.id;
-		return WaitBlockingAdhocSocket(threadSocketId, PTP_RECV, id, buf, len, timeout, nullptr, nullptr, "ptp recv");
+		return WaitBlockingAdhocSocket(threadSocketId, PTP_RECV, id, (s32_le*)buf, (s32_le*)len, timeout, nullptr, nullptr, "ptp recv");
 	}
 
 	return hleLogVerbose(Log::sceNet, SCE_NET_ADHOC_ERROR_WOULD_BLOCK, "would block");

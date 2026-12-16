@@ -1,3 +1,5 @@
+#include "ppsspp_config.h"
+
 #include <cstring>
 #include <memory>
 #include <string>
@@ -195,6 +197,16 @@ bool WavData::Read(RIFFReader &file_) {
 					raw_data = nullptr;
 					return false;
 				}
+#if PPSSPP_BIG_ENDIAN
+				if (codec == 0 && raw_bytes_per_frame == (int)sizeof(int16_t) * num_channels) {
+					// WAV PCM samples are little-endian.
+					int16_t *samples = (int16_t *)raw_data;
+					for (int i = 0; i < numBytes / 2; i++) {
+						uint16_t v = (uint16_t)samples[i];
+						samples[i] = (int16_t)((v >> 8) | (v << 8));
+					}
+				}
+#endif
 			} else {
 				ERROR_LOG(Log::Audio, "Error - bad blockalign or channels");
 				free(raw_data);

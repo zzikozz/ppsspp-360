@@ -315,13 +315,10 @@ struct NpAuthHandler {
 	u32 argument;
 };
 
-union NpAuthArgs {
-	u32_le data[3]; // id, result, ArgAddr
-	struct {
-		s32_le id;
-		s32_le result;
-		u32_le argAddr;
-	};
+// id, result, argAddr. On big-endian the named-field anonymous struct is rejected
+// (non-trivial members in an anonymous aggregate), so just keep the raw u32_le view.
+struct NpAuthArgs {
+	u32_le data[3] = {};
 };
 
 using SceNpAuthCallback = s32(s32 id, s32 result, PSPPointer<void> arg);

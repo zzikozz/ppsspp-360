@@ -1,58 +1,104 @@
-﻿#include "ppsspp_config.h"
+﻿// Copyright (c) 2012- PPSSPP Project.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 2.0 or later versions.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License 2.0 for more details.
+//
+// A copy of the GPL 2.0 should have been included with the program.
+// If not, see http://www.gnu.org/licenses/
+
+#include "ppsspp_config.h"
 
 #if PPSSPP_PLATFORM(XBOX360)
 
-#include <cstddef>
+// Xbox 360 frontend: the UWP (Xbox One) shell adapted to xsdk. Like
+// UWP/PPSSPP_UWPMain.cpp and SDL/SDLMain.cpp, this file only owns the
+// System_* platform functions, the graphics context and pad polling;
+// everything else (screens, config load, audio mixing, game boot and
+// present) is the shared NativeApp framework in UI/NativeApp.cpp.
+//
+// With no boot.ini the app opens on the logo, then the MainScreen game
+// browser. If boot.ini next to the XEX (or in game:/ppsspp/) names an ISO,
+// it is passed as a boot filename and NativeInit opens EmuScreen directly,
+// like launching with a file argument on other platforms.
+
+#include <atomic>
 #include <cstdint>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <vector>
 
 extern "C" {
 #include <xsdk/kernel.h>
 #include <xsdk/log.h>
+#include <xsdk/net.h>
 #include <xsdk/system.h>
 }
 
-void XboxAudioInit();
-void XboxAudioShutdown();
-
 #include "Common/System/Display.h"
+#include "Common/System/NativeApp.h"
 #include "Common/System/Request.h"
 #include "Common/System/System.h"
+#include "Common/Input/InputState.h"
+#include "Common/Input/KeyCodes.h"
 #include "Common/Log.h"
 #include "Common/Log/LogManager.h"
 #include "Common/File/FileUtil.h"
 #include "Common/File/DirListing.h"
-#include "Common/File/VFS/VFS.h"
-#include "Common/File/VFS/DirectoryReader.h"
 #include "Common/TimeUtil.h"
-#include "Common/Thread/ThreadManager.h"
 #include "Common/CPUDetect.h"
-#include "Common/Math/geom2d.h"
-#include "Common/Net/Resolve.h"
-#include "Core/HLE/sceCtrl.h"
 #include "Core/Config.h"
 #include "Core/ConfigValues.h"
+#include "Core/CmdLine.h"
+#include "Core/KeyMap.h"
 #include "Core/System.h"
+#include "UI/GameInfoCache.h"
+#include "Core/HLE/sceCtrl.h"
+#include "Core/WebServer.h"
+#include "Core/SaveState.h"
 #include "Core/Core.h"
-#include "Core/CoreParameter.h"
-#include "Core/CoreTiming.h"
-#include "GPU/GPU.h"
-#include "GPU/GPUCommon.h"
-#include "GPU/Common/PresentationCommon.h"
+#include "GPU/Vulkan/FixedSPIRVCache.h"
+#include "GPU/Vulkan/VulkanDriverVars.h"
+#include "Common/VR/PPSSPPVR.h"
 
 #include "Xbox360/Xbox360Vulkan4XenonContext.h"
 
-static Xbox360Vulkan4XenonContext *g_graphicsContext = nullptr;
+static bool g_quitRequested = false;
+
+// --- Stubs for subsystems this frontend does not compile (desktop Vulkan
+// SPIR-V cache, VR, GPU debug visuals, camera). NativeApp and screens refer
+// to them unguarded; the Xbox build has none of them.
+void SetFixedSPIRVCachePath(const Path &, int) {}
+void SaveFixedSPIRVCache() {}
+const AdrenoEnvVarDef *GetAdrenoEnvVarDefs(int *count) { if (count) *count = 0; return nullptr; }
+void SetVRAppMode(VRAppMode) {}
+bool UpdateVRAxis(const AxisInput *, size_t) { return false; }
+bool UpdateVRKeys(const KeyInput &) { return false; }
+bool GetVRMouseCursorRect(int *, int *, int *, int *) { return false; }
+bool IsPassthroughSupported() { return false; }
+class GPUCommon;
+struct FontStyle;
+class UIContext;
+void DrawGPUMemoryVis(UIContext *, const FontStyle &, GPUCommon *) {}
+void DrawGPUProfilerVis(UIContext *, const FontStyle &, GPUCommon *) {}
+
+// --- System_* implementation (mirrors the Xbox branch in UWP/PPSSPP_UWPMain.cpp) ---
 
 std::string System_GetProperty(SystemProperty prop) {
 	switch (prop) {
 	case SYSPROP_NAME: return "Xbox 360";
 	case SYSPROP_LANGREGION: return "en_US";
 	case SYSPROP_USER_DOCUMENTS_DIR: return "game:/ppsspp";
-	case SYSPROP_TEMP_DIRS: return "game:/ppsspp/tmp";
+	case SYSPROP_BUILD_VERSION: return PPSSPP_GIT_VERSION;
 	default: return "";
 	}
 }
@@ -77,23 +123,36 @@ float System_GetPropertyFloat(SystemProperty prop) {
 	switch (prop) {
 	case SYSPROP_DISPLAY_REFRESH_RATE: return 60.0f;
 	case SYSPROP_DISPLAY_DPI: return 96.0f;
-	case SYSPROP_DISPLAY_SAFE_INSET_LEFT: return 0.0f;
-	case SYSPROP_DISPLAY_SAFE_INSET_RIGHT: return 0.0f;
-	case SYSPROP_DISPLAY_SAFE_INSET_TOP: return 0.0f;
-	case SYSPROP_DISPLAY_SAFE_INSET_BOTTOM: return 0.0f;
+	case SYSPROP_DISPLAY_SAFE_INSET_LEFT:
+	case SYSPROP_DISPLAY_SAFE_INSET_RIGHT:
+	case SYSPROP_DISPLAY_SAFE_INSET_TOP:
+	case SYSPROP_DISPLAY_SAFE_INSET_BOTTOM:
+		return 0.0f;
 	default: return -1.0f;
 	}
 }
 
 bool System_GetPropertyBool(SystemProperty prop) {
 	switch (prop) {
-	case SYSPROP_HAS_BACK_BUTTON: return true;
+	// Like the UWP Xbox branch: a TV with a gamepad, no back button of its
+	// own (B / Guide are regular keys), and no OS file picker, soft
+	// keyboard, clipboard or URL launching - the internal browsers are used.
+	case SYSPROP_HAS_BACK_BUTTON: return false;
 	case SYSPROP_APP_GOLD: return false;
 	case SYSPROP_CAN_JIT: return true;
-	case SYSPROP_SUPPORTS_OPEN_FILE_IN_EDITOR: return false;
-	case SYSPROP_HAS_DEBUGGER: return false;
+	case SYSPROP_HAS_DEBUGGER: return true;
 	case SYSPROP_SUPPORTS_PERMISSIONS: return false;
 	case SYSPROP_HAS_TEXT_INPUT_DIALOG: return false;
+	case SYSPROP_HAS_FILE_BROWSER: return false;
+	case SYSPROP_HAS_FOLDER_BROWSER: return false;
+	case SYSPROP_HAS_IMAGE_BROWSER: return false;
+	case SYSPROP_HAS_OPEN_DIRECTORY: return false;
+	case SYSPROP_HAS_TEXT_CLIPBOARD: return false;
+	case SYSPROP_CAN_LAUNCH_URL: return false;
+	case SYSPROP_HAS_KEYBOARD: return false;
+	case SYSPROP_KEYBOARD_IS_SOFT: return false;
+	case SYSPROP_SUPPORTS_HTTPS: return false;
+	case SYSPROP_OK_BUTTON_LEFT: return true;
 	default: return false;
 	}
 }
@@ -102,26 +161,58 @@ void System_Toast(std::string_view text) { xsdk_log_write("[toast] %.*s", (int)t
 void System_ShowKeyboard() {}
 void System_Vibrate(int length_ms) { (void)length_ms; }
 void System_LaunchUrl(LaunchUrlType urlType, std::string_view url) { (void)urlType; (void)url; }
-void System_RunOnMainThread(std::function<void()> func) { if (func) func(); }
-bool System_MakeRequest(SystemRequestType type, int requestId, const std::string &param1, const std::string &param2, int64_t param3, int64_t param4) {
-	(void)type; (void)requestId; (void)param1; (void)param2; (void)param3; (void)param4;
-	return false;
-}
 PermissionStatus System_GetPermissionStatus(SystemPermission permission) { (void)permission; return PERMISSION_STATUS_GRANTED; }
 void System_AskForPermission(SystemPermission permission) { (void)permission; }
-
 void System_Notify(SystemNotification notification) { (void)notification; }
 
-static int CheckMallocArena(const char *stage, int frame, int slice);
+// Stub, as in the UWP frontend: there are no cameras on this platform.
+std::vector<std::string> System_GetCameraDeviceList() {
+	return std::vector<std::string>();
+}
+
+bool System_MakeRequest(SystemRequestType type, int requestId, const std::string &param1, const std::string &param2, int64_t param3, int64_t param4) {
+	(void)param1; (void)param2; (void)param3; (void)param4;
+	switch (type) {
+	case SystemRequestType::EXIT_APP:
+		g_quitRequested = true;
+		return true;
+	case SystemRequestType::RESTART_APP:
+		// No process restart on this frontend; exiting is handled by the shell.
+		xsdk_log_write("V4XUI: restart requested (unsupported), exiting instead");
+		g_quitRequested = true;
+		return true;
+	case SystemRequestType::BROWSE_FOR_FILE:
+	case SystemRequestType::BROWSE_FOR_FILE_SAVE:
+	case SystemRequestType::BROWSE_FOR_FOLDER:
+	case SystemRequestType::BROWSE_FOR_IMAGE:
+	case SystemRequestType::INPUT_TEXT_MODAL:
+	case SystemRequestType::ASK_USERNAME_PASSWORD:
+	case SystemRequestType::IAP_MAKE_PURCHASE:
+	case SystemRequestType::IAP_RESTORE_PURCHASES:
+		// No OS picker or keyboard dialog on xsdk; fail the request so the
+		// caller falls back gracefully (internal browsers don't need these).
+		g_requestManager.PostSystemFailure(requestId);
+		return true;
+	case SystemRequestType::NOTIFY_UI_EVENT:
+	case SystemRequestType::APPLY_FULLSCREEN_STATE:
+	case SystemRequestType::SET_WINDOW_TITLE:
+	case SystemRequestType::SET_KEEP_SCREEN_BRIGHT:
+	case SystemRequestType::GRAPHICS_BACKEND_FAILED_ALERT:
+		// Nothing to do on a fullscreen TV frontend.
+		return true;
+	default:
+		return false;
+	}
+}
 
 static void XboxLogCallback(const LogMessage &msg, void *userdata) {
 	(void)userdata;
 	xsdk_log_write("[%s] %s", msg.header, msg.msg.c_str());
-	// The callback runs on whichever thread logged, so this dates the damage against
-	// the message just written above it.
-	// Malloc-arena diagnostics disabled (per-log-call arena scan was a slowdown).
-	// CheckMallocArena("after-log", -1, -1);
 }
+
+// --- boot.ini: explicit opt-in direct boot (see the file header) ---
+// Debug flavor only (PPSSPP_TEMP_DIAG): release builds always open the UI.
+#if PPSSPP_TEMP_DIAG
 
 static std::string TrimIniString(const std::string &s) {
 	const size_t first = s.find_first_not_of(" \t\r\n");
@@ -166,14 +257,12 @@ static bool ParseBootIni(const Path &iniPath, Path *outIso) {
 		for (char &ch : normalized) {
 			if (ch == '\\') ch = '/';
 		}
-		const bool hasDevice = normalized.find(":/") != std::string::npos || normalized.find("://") != std::string::npos;
-		const bool isAbsolute = hasDevice || (!normalized.empty() && normalized[0] == '/');
+		const bool isAbsolute = normalized.find(":/") != std::string::npos || (!normalized.empty() && normalized[0] == '/');
 
 		std::vector<Path> candidates;
 		if (isAbsolute) {
 			candidates.push_back(Path(normalized));
 		} else {
-			// A bare filename: look next to boot.ini first, then the app dir, then game:/ppsspp.
 			candidates.push_back(iniPath.NavigateUp() / normalized);
 			candidates.push_back(File::GetExeDirectory() / normalized);
 			candidates.push_back(Path("game:/ppsspp") / normalized);
@@ -195,150 +284,7 @@ static bool ParseBootIni(const Path &iniPath, Path *outIso) {
 	return false;
 }
 
-// newlib keeps its allocator state in __malloc_av_, which this build places in .data
-// right next to PPSSPP's own globals, so a stray write from anywhere lands in it.
-// Walking the bin heads is cheap enough to do a few times a frame, and it reports
-// which stage of the loop first sees them damaged.
-// Layout (from _malloc_r's own code): word 0 is the state list pointer, word 1 the
-// bin bitmask, then 128 bins of {fd, bk}; every other word is a bin head inside the
-// array or a chunk inside the sbrk heap.
-extern "C" {
-extern char __malloc_av_[];
-extern char *__malloc_sbrk_base;
-extern void *sbrk(intptr_t);
-}
-
-static const uint32_t kArenaBytes = 0x408;
-static const int kArenaWords = (int)(kArenaBytes / 4);
-static const int kArenaBinmapWord = 1;
-
-static bool g_inArenaCheck;
-static int g_lastLoggedBad = -1;
-static unsigned g_wrapCalls;
-
-static int CheckArenaReport(const char *stage, int frame, int slice, const char *op, unsigned size, uintptr_t caller) {
-	// Diagnostics disabled: per-frame arena reports were a major source of slowdown.
-	return 0;
-	// xsdk_log_write and the report itself must not re-enter through a wrapped allocator.
-	if (g_inArenaCheck) {
-		return 0;
-	}
-	g_inArenaCheck = true;
-
-	const char *sbrkBase = __malloc_sbrk_base;
-	if (!sbrkBase || sbrkBase == (const char *)-1) {
-		g_inArenaCheck = false;
-		return 0;
-	}
-	const uint32_t heapStart = (uint32_t)(uintptr_t)sbrkBase;
-	const uint32_t heapEnd = (uint32_t)(uintptr_t)sbrk(0);
-	const uint32_t avStart = (uint32_t)(uintptr_t)__malloc_av_;
-	const uint32_t avEnd = avStart + kArenaBytes;
-	const uint32_t *arena = (const uint32_t *)__malloc_av_;
-
-	int bad = 0;
-	int firstBad = -1;
-	for (int i = 0; i < kArenaWords; ++i) {
-		if (i == kArenaBinmapWord) {
-			continue;
-		}
-		const uint32_t w = arena[i];
-		if (w == 0) {
-			continue;
-		}
-		if (w >= avStart && w < avEnd) {
-			continue;
-		}
-		if (w >= heapStart && w <= heapEnd && (w & 7) == 0) {
-			continue;
-		}
-		if (firstBad < 0) {
-			firstBad = i;
-		}
-		++bad;
-	}
-
-	if (bad == 0 || bad == g_lastLoggedBad) {
-		g_inArenaCheck = false;
-		return bad;
-	}
-	g_lastLoggedBad = bad;
-	if (op) {
-		xsdk_log_write("malloc arena damaged: %d bad word(s), first at av+0x%X = %08X (in %s(%u), caller %08X, heap %08X-%08X)",
-			bad, firstBad * 4, arena[firstBad < 0 ? 0 : firstBad], op, size, (uint32_t)caller, heapStart, heapEnd);
-	} else {
-		xsdk_log_write("malloc arena damaged: %d bad word(s), first at av+0x%X = %08X (stage %s, frame %d, slice %d, wrappedCalls %u, heap %08X-%08X)",
-			bad, firstBad * 4, arena[firstBad < 0 ? 0 : firstBad], stage, frame, slice, g_wrapCalls, heapStart, heapEnd);
-	}
-	const int from = firstBad > 4 ? firstBad - 4 : 0;
-	for (int i = from; i < from + 8 && i < kArenaWords; ++i) {
-		xsdk_log_write("  av+0x%03X = %08X", i * 4, arena[i]);
-	}
-	g_inArenaCheck = false;
-	return bad;
-}
-
-// Exported for temporary instrumentation from other translation units.
-extern "C" void PSPPCheckArena(const char *stage);
-
-static int CheckMallocArena(const char *stage, int frame, int slice) {
-	return CheckArenaReport(stage, frame, slice, nullptr, 0, 0);
-}
-
-extern "C" void PSPPCheckArena(const char *stage) {
-	CheckMallocArena(stage, -1, -1);
-}
-
-// --wrap on the allocator entry points, so a write that lands between two of them is
-// pinned on the caller that asked for it.
-extern "C" {
-void *__real_malloc(size_t size);
-void __real_free(void *ptr);
-void *__real_calloc(size_t count, size_t size);
-void *__real_realloc(void *ptr, size_t size);
-
-void *__wrap_malloc(size_t size) {
-	// Malloc-arena diagnostics disabled: per-allocation scans were a major slowdown.
-	const uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-	(void)caller;
-	++g_wrapCalls;
-	// CheckMallocArena("malloc-entry", -1, -1);
-	void *p = __real_malloc(size);
-	// CheckArenaReport(nullptr, -1, -1, "malloc", (unsigned)size, caller);
-	return p;
-}
-
-void __wrap_free(void *ptr) {
-	// Malloc-arena diagnostics disabled.
-	const uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-	(void)caller;
-	// CheckArenaReport(nullptr, -1, -1, "free-before", (unsigned)(uintptr_t)ptr, caller);
-	__real_free(ptr);
-	// CheckArenaReport(nullptr, -1, -1, "free", (unsigned)(uintptr_t)ptr, caller);
-}
-
-void *__wrap_calloc(size_t count, size_t size) {
-	// Malloc-arena diagnostics disabled.
-	const uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-	(void)caller;
-	// CheckMallocArena("calloc-entry", -1, -1);
-	void *p = __real_calloc(count, size);
-	// CheckArenaReport(nullptr, -1, -1, "calloc", (unsigned)size, caller);
-	return p;
-}
-
-void *__wrap_realloc(void *ptr, size_t size) {
-	// Malloc-arena diagnostics disabled.
-	const uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-	(void)caller;
-	// CheckMallocArena("realloc-entry", -1, -1);
-	void *p = __real_realloc(ptr, size);
-	// CheckArenaReport(nullptr, -1, -1, "realloc", (unsigned)size, caller);
-	return p;
-}
-}
-
-static Path FindIso() {
+static bool FindBootIso(Path *outIso) {
 	const char *iniCandidates[] = {
 		"game:/ppsspp/boot.ini",
 		"game:/boot.ini",
@@ -348,195 +294,356 @@ static Path FindIso() {
 		if (!File::Exists(iniPath)) {
 			continue;
 		}
-		xsdk_log_write("Reading boot.ini: %s", ini);
-		Path fromIni;
-		if (ParseBootIni(iniPath, &fromIni)) {
-			return fromIni;
+		xsdk_log_write("V4XUI: Reading boot.ini: %s", ini);
+		if (ParseBootIni(iniPath, outIso)) {
+			return true;
 		}
-		xsdk_log_write("boot.ini had no valid ISO path, falling back");
+		xsdk_log_write("V4XUI: boot.ini had no valid ISO path, opening the UI instead");
 	}
-
-	const char *candidates[] = {
-		"game:/ppsspp/psp-sh.iso",
-		"game:/psp-sh.iso",
-		"game:/ppsspp/ISO/psp-sh.iso",
-		"game:/ISO/psp-sh.iso",
-		"game:/ppsspp/iso/psp-sh.iso",
-		"game:/ppsspp.iso",
-	};
-	for (const char *c : candidates) {
-		if (File::Exists(Path(c))) {
-			xsdk_log_write("Found ISO: %s", c);
-			return Path(c);
-		}
-	}
-
-	// Last resort: scan the usual directories for any ISO/PBP/CSO image.
-	const Path exeDir = File::GetExeDirectory();
-	xsdk_log_write("game root (GetExeDirectory): %s", exeDir.c_str());
-	xsdk_log_write("memStick dir (game:/ppsspp): %s", Path("game:/ppsspp").c_str());
-	const std::vector<Path> scanDirs = {
-		Path("game:/ppsspp"), Path("game:"), Path("game:/ppsspp/ISO"), Path("game:/ISO"),
-		exeDir, exeDir / "ppsspp", exeDir / "ppsspp" / "ISO", exeDir / "ISO",
-	};
-	const char *scanExts[] = { "iso", "pbp", "cso", "chd", "zip", "elf" };
-	for (const Path &dir : scanDirs) {
-		for (const char *ext : scanExts) {
-			std::vector<File::FileInfo> listing;
-			if (!File::GetFilesInDir(dir, &listing, ext)) {
-				continue;
-			}
-			for (const File::FileInfo &info : listing) {
-				if (info.isDirectory || !info.exists) {
-					continue;
-				}
-				xsdk_log_write("Found ISO by scan: %s", info.fullName.c_str());
-				return info.fullName;
-			}
-		}
-	}
-
-	xsdk_log_write("No ISO found in known locations (tried game:/ppsspp/psp-sh.iso etc.)");
-	return Path("game:/ppsspp/psp-sh.iso");
+	return false;
 }
 
-// Pad 1 (user index 0) is the only controller PSP games read. Poll it each
-// frame and push the state straight into sceCtrl, like the headless/libretro
-// frontends do - there is no ScreenManager in this build, so NativeKey/NativeAxis
-// cannot be used here.
-struct XbPadMap { uint16_t xb; u32 psp; };
-static const XbPadMap kPadMap[] = {
-	{ INPUT_GAMEPAD_A, CTRL_CROSS },
-	{ INPUT_GAMEPAD_B, CTRL_CIRCLE },
-	{ INPUT_GAMEPAD_X, CTRL_SQUARE },
-	{ INPUT_GAMEPAD_Y, CTRL_TRIANGLE },
-	{ INPUT_GAMEPAD_DPAD_UP, CTRL_UP },
-	{ INPUT_GAMEPAD_DPAD_DOWN, CTRL_DOWN },
-	{ INPUT_GAMEPAD_DPAD_LEFT, CTRL_LEFT },
-	{ INPUT_GAMEPAD_DPAD_RIGHT, CTRL_RIGHT },
-	{ INPUT_GAMEPAD_START, CTRL_START },
-	{ INPUT_GAMEPAD_BACK, CTRL_SELECT },
-	{ INPUT_GAMEPAD_LEFT_SHOULDER, CTRL_LTRIGGER },
-	{ INPUT_GAMEPAD_RIGHT_SHOULDER, CTRL_RTRIGGER },
-	{ INPUT_GAMEPAD_LEFT_THUMB, CTRL_L3 },
-	{ INPUT_GAMEPAD_RIGHT_THUMB, CTRL_R3 },
-	{ INPUT_GAMEPAD_GUIDE, CTRL_HOME },
+#endif  // PPSSPP_TEMP_DIAG (boot.ini autoboot)
+
+// --- Pad polling: XamInputGetState translated to NativeKey/NativeAxis events.
+// Mirrors Windows/XinputDevice.cpp (used by the UWP frontend) so menus, the
+// ControlMapper defaults for DEVICE_ID_XINPUT_0 and in-game input all behave
+// exactly like on Xbox One. ---
+
+static const struct { int from; InputKeyCode to; } kPadMap[] = {
+	{ INPUT_GAMEPAD_A,              NKCODE_BUTTON_A },
+	{ INPUT_GAMEPAD_B,              NKCODE_BUTTON_B },
+	{ INPUT_GAMEPAD_X,              NKCODE_BUTTON_X },
+	{ INPUT_GAMEPAD_Y,              NKCODE_BUTTON_Y },
+	{ INPUT_GAMEPAD_BACK,           NKCODE_BUTTON_SELECT },
+	{ INPUT_GAMEPAD_START,          NKCODE_BUTTON_START },
+	{ INPUT_GAMEPAD_LEFT_SHOULDER,  NKCODE_BUTTON_L1 },
+	{ INPUT_GAMEPAD_RIGHT_SHOULDER, NKCODE_BUTTON_R1 },
+	{ INPUT_GAMEPAD_LEFT_THUMB,     NKCODE_BUTTON_THUMBL },
+	{ INPUT_GAMEPAD_RIGHT_THUMB,    NKCODE_BUTTON_THUMBR },
+	{ INPUT_GAMEPAD_DPAD_UP,        NKCODE_DPAD_UP },
+	{ INPUT_GAMEPAD_DPAD_DOWN,      NKCODE_DPAD_DOWN },
+	{ INPUT_GAMEPAD_DPAD_LEFT,      NKCODE_DPAD_LEFT },
+	{ INPUT_GAMEPAD_DPAD_RIGHT,     NKCODE_DPAD_RIGHT },
+	{ INPUT_GAMEPAD_GUIDE,          NKCODE_HOME },
 };
 
-static u32 g_prevPadButtons = 0;
-static double g_lastRumble = 0.0;
+struct PadState {
+	bool connected = false;
+	bool loggedButtons = false; // TEMP-DIAG
+	int checkDelayUpdates = 0;
+	uint16_t prevButtons = 0;
+	bool prevMenuCombo = false;
+	float prevAxisValue[6] = {};
+	uint16_t prevVibLeft = 0;
+	uint16_t prevVibRight = 0;
+};
+static PadState g_pads[4];
+static double g_prevVibrationTime = 0.0;
 
-static void PollXboxPad() {
-	INPUT_STATE state = {};
-	uint32_t result = 0x48F;  // 0x48F = device not connected
-	int pad = 0;
-	bool gotState = false;
-	// Check all four user slots; Xenia/hardware may bind the keyboard/pad to any.
-	for (uint32_t user = 0; user < 4; user++) {
-		result = XamInputGetState(user, 0, &state);
-		if (result == ERROR_SUCCESS) { gotState = true; pad = (int)user; break; }
+static void ReleaseAllPadKeys(int pad) {
+	const InputDeviceID deviceId = (InputDeviceID)(DEVICE_ID_XINPUT_0 + pad);
+	for (const auto &mapping : kPadMap) {
+		KeyInput key{};
+		key.deviceId = deviceId;
+		key.flags = KeyInputFlags::UP;
+		key.keyCode = mapping.to;
+		NativeKey(key);
 	}
+	static const InputAxis allAxes[6] = {
+		JOYSTICK_AXIS_X, JOYSTICK_AXIS_Y, JOYSTICK_AXIS_Z, JOYSTICK_AXIS_RZ,
+		JOYSTICK_AXIS_LTRIGGER, JOYSTICK_AXIS_RTRIGGER,
+	};
+	for (const InputAxis axisId : allAxes) {
+		AxisInput axis{};
+		axis.deviceId = deviceId;
+		axis.axisId = axisId;
+		axis.value = 0;
+		NativeAxis(&axis, 1);
+	}
+	g_pads[pad].prevButtons = 0;
+	for (float &v : g_pads[pad].prevAxisValue) {
+		v = 0;
+	}
+}
 
-	if (!gotState) {
-		{
-			static bool loggedFail = false;
-			if (!loggedFail) {
-				loggedFail = true;
-				xsdk_log_write("V4X: no pad in any slot (last=%08x); a controller or Xenia keyboard mapping is needed", (unsigned)result);
+static void PollPads() {
+	for (int pad = 0; pad < 4; pad++) {
+		PadState &st = g_pads[pad];
+		if (st.checkDelayUpdates-- > 0) {
+			continue;
+		}
+
+		INPUT_STATE state = {};
+		uint32_t result = XamInputGetState((uint32_t)pad, 0, &state);
+		if (result != ERROR_SUCCESS) {
+			if (st.connected) {
+				xsdk_log_write("V4XUI: pad %d disconnected", pad);
+				ReleaseAllPadKeys(pad);
+				KeyMap::NotifyPadDisconnected((InputDeviceID)(DEVICE_ID_XINPUT_0 + pad));
+				st.connected = false;
+			}
+			st.checkDelayUpdates = 30;
+			continue;
+		}
+
+		if (!st.connected) {
+			st.connected = true;
+			xsdk_log_write("V4XUI: pad %d connected, packet=%u buttons=%04x", pad, state.packet_number, state.gamepad.buttons);
+			KeyMap::NotifyPadConnected((InputDeviceID)(DEVICE_ID_XINPUT_0 + pad), "Xbox 360 pad");
+		}
+		// TEMP-DIAG: prove pad buttons reach the frontend.
+#if PPSSPP_TEMP_DIAG
+		if (state.gamepad.buttons && !st.loggedButtons) {
+			st.loggedButtons = true;
+			xsdk_log_write("V4XUI: pad %d buttons=%04x allowXInput=%d", pad, state.gamepad.buttons, (int)g_Config.bAllowXInput);
+		}
+#endif
+
+		const bool sendInput = g_Config.bAllowXInput;
+		if (sendInput) {
+			const uint32_t buttons = state.gamepad.buttons;
+			const uint32_t downMask = buttons & ~(uint32_t)st.prevButtons;
+#if PPSSPP_TEMP_DIAG
+			// Savestate hotkeys (debug flavor only): hold A, press X to save, B to load (current slot).
+			if (pad == 0 && (buttons & INPUT_GAMEPAD_A) && Core_IsActive()) {
+				auto savestateCb = [](SaveState::Status status, std::string_view message, std::string_view) {
+					xsdk_log_write("V4XUI: savestate status=%d %.*s", (int)status, (int)message.size(), message.data());
+				};
+				if (downMask & INPUT_GAMEPAD_X) {
+					const std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
+					xsdk_log_write("V4XUI: hotkey save slot %d", g_Config.iCurrentStateSlot);
+					SaveState::SaveSlot(prefix, g_Config.iCurrentStateSlot, savestateCb);
+				} else if (downMask & INPUT_GAMEPAD_B) {
+					const std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
+					xsdk_log_write("V4XUI: hotkey load slot %d", g_Config.iCurrentStateSlot);
+					SaveState::LoadSlot(prefix, g_Config.iCurrentStateSlot, savestateCb);
+				}
+			}
+#endif
+			// LT + RT + L3 + R3 opens the in-game menu. The triggers are axes, so
+			// this needs the raw state here rather than a button mapping.
+			if (pad == 0 && Core_IsActive()) {
+				const bool combo = state.gamepad.left_trigger > 96 && state.gamepad.right_trigger > 96 &&
+					(buttons & INPUT_GAMEPAD_LEFT_THUMB) && (buttons & INPUT_GAMEPAD_RIGHT_THUMB);
+				if (combo && !st.prevMenuCombo) {
+					KeyInput key{};
+					key.deviceId = DEVICE_ID_XINPUT_0;
+					key.keyCode = NKCODE_BACK;
+					key.flags = KeyInputFlags::DOWN;
+					NativeKey(key);
+					key.flags = KeyInputFlags::UP;
+					NativeKey(key);
+				}
+				st.prevMenuCombo = combo;
+			}
+			const uint32_t upMask = (~buttons) & (uint32_t)st.prevButtons;
+			for (const auto &mapping : kPadMap) {
+				if (downMask & (uint32_t)mapping.from) {
+					KeyInput key{};
+					key.deviceId = (InputDeviceID)(DEVICE_ID_XINPUT_0 + pad);
+					key.flags = KeyInputFlags::DOWN;
+					key.keyCode = mapping.to;
+					NativeKey(key);
+				}
+				if (upMask & (uint32_t)mapping.from) {
+					KeyInput key{};
+					key.deviceId = (InputDeviceID)(DEVICE_ID_XINPUT_0 + pad);
+					key.flags = KeyInputFlags::UP;
+					key.keyCode = mapping.to;
+					NativeKey(key);
+				}
+			}
+			st.prevButtons = (uint16_t)buttons;
+		}
+
+		if (sendInput) {
+			AxisInput axis[6];
+			int axisCount = 0;
+			for (int i = 0; i < 6; i++) {
+				axis[i].deviceId = (InputDeviceID)(DEVICE_ID_XINPUT_0 + pad);
+			}
+			auto sendAxis = [&](InputAxis axisId, float value, int axisIndex) {
+				if (value != st.prevAxisValue[axisIndex]) {
+					st.prevAxisValue[axisIndex] = value;
+					axis[axisCount].axisId = axisId;
+					axis[axisCount].value = value;
+					axisCount++;
+				}
+			};
+			sendAxis(JOYSTICK_AXIS_X, (float)state.gamepad.thumb_lx / 32767.0f, 0);
+			sendAxis(JOYSTICK_AXIS_Y, (float)state.gamepad.thumb_ly / 32767.0f, 1);
+			sendAxis(JOYSTICK_AXIS_Z, (float)state.gamepad.thumb_rx / 32767.0f, 2);
+			sendAxis(JOYSTICK_AXIS_RZ, (float)state.gamepad.thumb_ry / 32767.0f, 3);
+			sendAxis(JOYSTICK_AXIS_LTRIGGER, (float)state.gamepad.left_trigger / 255.0f, 4);
+			sendAxis(JOYSTICK_AXIS_RTRIGGER, (float)state.gamepad.right_trigger / 255.0f, 5);
+			if (axisCount) {
+				NativeAxis(axis, axisCount);
 			}
 		}
-		if (g_prevPadButtons) {
-			__CtrlUpdateButtons(0, g_prevPadButtons);
-			__CtrlSetAnalogXY(0, 0.0f, 0.0f);
-			g_prevPadButtons = 0;
-		}
-		return;
-	}
-	{
-		static bool logged = false;
-		if (!logged) {
-			logged = true;
-			xsdk_log_write("V4X: pad %d connected, packet=%u buttons=%04x",
-				pad, state.packet_number, state.gamepad.buttons);
-		}
-	}
 
-	u32 buttons = 0;
-	for (const XbPadMap &m : kPadMap) {
-		if (state.gamepad.buttons & m.xb)
-			buttons |= m.psp;
+		// Vibration, throttled like XinputDevice::ApplyVibration. The values
+		// come from the PSP side (sceCtrl) while in game, silence elsewhere.
+		{
+			const double now = time_now_d();
+			if (now - g_prevVibrationTime < 1.0 / 64.0) {
+				continue;
+			}
+			g_prevVibrationTime = now;
+			uint16_t left = 0;
+			uint16_t right = 0;
+			if (PSP_IsInited() && GetUIState() == UISTATE_INGAME) {
+				left = (uint16_t)sceCtrlGetLeftVibration();
+				right = (uint16_t)sceCtrlGetRightVibration();
+			}
+			if (left != st.prevVibLeft || right != st.prevVibRight) {
+				INPUT_VIBRATION vib = {};
+				vib.left_motor_speed = left;
+				vib.right_motor_speed = right;
+				XamInputSetState((uint32_t)pad, 0, &vib);
+				st.prevVibLeft = left;
+				st.prevVibRight = right;
+			}
+		}
 	}
-	__CtrlUpdateButtons(buttons, g_prevPadButtons & ~buttons);
-	g_prevPadButtons = buttons;
-	__CtrlSetAnalogXY(0, (float)state.gamepad.thumb_lx / 32767.0f, (float)state.gamepad.thumb_ly / 32767.0f);
+}
 
-	const double now = time_now_d() * 1000.0;
-	if (now - g_lastRumble >= 16.0) {
-		g_lastRumble = now;
-		INPUT_VIBRATION vib = {};
-		vib.left_motor_speed = sceCtrlGetLeftVibration();
-		vib.right_motor_speed = sceCtrlGetRightVibration();
-		XamInputSetState((uint32_t)pad, 0, &vib);
+// --- WebSocket debugger (Tools/wsdbg), as in the old headless-era frontend ---
+
+static void StartWebDebugger() {
+	WebServerSetLoopbackOnly(false);
+	struct in_addr addr {};
+	int netResult = EAGAIN;
+	for (int attempt = 0; attempt < 100; attempt++) {
+		netResult = xsdk_net_address(&addr);
+		if (netResult == 0) {
+			break;
+		}
+		sleep_ms(100, "xbox360-netwait");
 	}
+	if (netResult == 0) {
+		const unsigned char *b = (const unsigned char *)&addr.s_addr;
+		xsdk_log_write("V4XUI: console IP %u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+	} else {
+		xsdk_log_write("V4XUI: network not ready after 10s (err %d), starting debugger anyway", netResult);
+	}
+	bool started = false;
+	for (int attempt = 0; attempt < 5 && !started; attempt++) {
+		if (StartWebServer(WebServerFlags::DEBUGGER) && WebServerWaitForStartup() && WebServerPort() > 0) {
+			started = true;
+		} else {
+			sleep_ms(500, "xbox360-dbgretry");
+		}
+	}
+	xsdk_log_write("V4XUI: ws debugger listening on port %d", WebServerPort());
 }
 
 int main(int argc, char *argv[]) {
-	(void)argc; (void)argv;
-	xsdk_log_write("PPSSPP Xbox360 (xsdk+vulkan4xenon) core boot starting");
+	xsdk_log_write("PPSSPP Xbox360 (xsdk+vulkan4xenon) UI frontend starting");
+	for (int i = 0; i < 4; i++) {
+		g_pads[i].checkDelayUpdates = i;
+	}
 
 	TimeInit();
-	g_Config.Init();
 
-	g_logManager.Init(&g_Config.bEnableLogging);
-	g_Config.bEnableLogging = true;
-	g_logManager.SetAllLogLevels(LogLevel::LWARNING);
-	g_logManager.AddExternalLogCallback(XboxLogCallback, nullptr);
-	// Also emit every xsdk log line (incl. our V4X diagnostics and the PPSSPP
-	// logger via XboxLogCallback) to DbgPrint for the kernel debugger / Xenia log.
-	xsdk_log_set_dbgprint(false);
-
-	net::Init();
-
-	g_Config.RestoreDefaults(RestoreSettingsBits::SETTINGS | RestoreSettingsBits::CONTROLS | RestoreSettingsBits::RECENT, false);
-	g_Config.RestoreDefaults(RestoreSettingsBits::SETTINGS, false);
-
-	g_threadManager.Init(cpu_info.num_cores, cpu_info.logical_cpu_count);
+	CommandLineOptions cmdLineOptions;
+	switch (cmdLineOptions.Parse(argc, (const char **)argv)) {
+	case CommandLineParseResult::Exit:
+		return 0;
+	case CommandLineParseResult::Error:
+		return 1;
+	default:
+		break;
+	}
 
 	File::CreateDir(Path("game:/ppsspp"));
 	File::CreateDir(Path("game:/ppsspp/tmp"));
 	File::CreateDir(Path("game:/ppsspp/PSP"));
 	File::CreateDir(Path("game:/ppsspp/PSP/SAVEDATA"));
-	g_Config.memStickDirectory = Path("game:/ppsspp");
-	CreateSysDirectories();
 
-	// The built assets (incl. firmware PGF fonts used by the game's menus) are
-	// shipped next to the XEX, i.e. game:/assets, not inside the memstick dir.
-	if (File::Exists(Path("game:/assets/flash0"))) {
-		g_VFS.Register("", new DirectoryReader(Path("game:/assets")));
-	} else if (File::Exists(Path("game:/ppsspp/assets/flash0"))) {
-		g_VFS.Register("", new DirectoryReader(Path("game:/ppsspp/assets")));
+	// boot.ini names an ISO to boot directly; without it, the game browser opens.
+	// Debug flavor only: the release build always opens the UI.
+#if PPSSPP_TEMP_DIAG
+	if (cmdLineOptions.bootFilenames.empty()) {
+		Path iso;
+		if (FindBootIso(&iso)) {
+			cmdLineOptions.bootFilenames.push_back(iso.c_str());
+		}
 	}
+#endif
 
-	// Deterministic headless-style config.
-	g_Config.bEnableSound = true;
-	// This port implements the classic pitch resampler path in Xbox360/audio.cpp.
-	g_Config.iAudioPlaybackMode = (int)AudioSyncMode::CLASSIC_PITCH;
-	g_Config.bFirstRun = false;
-	g_Config.bIgnoreBadMemAccess = false;
-	g_Config.bAutoSaveSymbolMap = false;
-	g_Config.bSoftwareRendering = false;
-	g_Config.bFuncReplacements = true;
-	g_Config.bVertexDecoderJit = false;
-	g_Config.bHighQualityDepth = true;
-	g_Config.bMemStickInserted = true;
-	g_Config.iMemStickSizeGB = 16;
-	g_Config.bEnableWlan = true;
-	g_Config.sMACAddress = "12:34:56:78:9A:BC";
-	g_Config.iFirmwareVersion = PSP_DEFAULT_FIRMWARE;
-	g_Config.iPSPModel = PSP_MODEL_SLIM;
-	g_Config.bAutoUpgradeFirmware = false;
+	NativeInit(argc, (const char **)argv, cmdLineOptions, "game:/ppsspp", "game:/assets", "game:/ppsspp/tmp");
+
+#if PPSSPP_TEMP_DIAG
+	// TEMP-DIAG (threading bring-up): cpu counts + a condition_variable probe.
+	xsdk_log_write("V4XUI: cpu_info cores=%d logical=%d", cpu_info.num_cores, cpu_info.logical_cpu_count);
+	{
+		static std::mutex probeMutex;
+		static std::condition_variable probeCv;
+		static std::atomic<bool> probeSet{false};
+		static std::atomic<bool> probeDone{false};
+		std::thread probe([]() {
+			std::unique_lock<std::mutex> lock(probeMutex);
+			probeCv.wait(lock, []() { return probeSet.load(); });
+			probeDone.store(true);
+		});
+		probe.detach();
+		{
+			std::lock_guard<std::mutex> lock(probeMutex);
+			probeSet.store(true);
+		}
+		probeCv.notify_all();
+		const double deadline = time_now_d() + 3.0;
+		while (!probeDone.load() && time_now_d() < deadline) {
+			sleep_ms(10, "condvar-probe");
+		}
+		xsdk_log_write("V4XUI: condvar probe done=%d", (int)probeDone.load());
+	}
+#endif
+
+#if PPSSPP_TEMP_DIAG
+	// TEMP-DIAG (VFS/assets bring-up): measure native vs VFS reads of known
+	// asset files, to tell a missing game:/assets reader from bad content.
+	{
+		std::string nativeText;
+		bool nativeOk = File::ReadTextFileToString(Path("game:/assets/langregion.ini"), &nativeText);
+		size_t vfsSize = 0;
+		const uint8_t *vfsData = g_VFS.ReadFile("langregion.ini", &vfsSize);
+		xsdk_log_write("V4XUI: native game:/assets/langregion.ini ok=%d size=%zu", (int)nativeOk, nativeText.size());
+		xsdk_log_write("V4XUI: VFS langregion.ini data=%p size=%zu first=%.40s", vfsData, vfsSize, vfsData ? (const char *)vfsData : "(null)");
+		delete[] vfsData;
+		size_t metaSize = 0;
+		const uint8_t *metaData = g_VFS.ReadFile("font_atlas.meta", &metaSize);
+		xsdk_log_write("V4XUI: VFS font_atlas.meta data=%p size=%zu", metaData, metaSize);
+		delete[] metaData;
+		size_t wavSize = 0;
+		const uint8_t *wavData = g_VFS.ReadFile("sfx_back.wav", &wavSize);
+		xsdk_log_write("V4XUI: VFS sfx_back.wav data=%p size=%zu magic=%.4s", wavData, wavSize, wavData ? (const char *)wavData : "(null)");
+		delete[] wavData;
+	}
+#endif
+
+	g_logManager.AddExternalLogCallback(XboxLogCallback, nullptr);
+	// Also emit every xsdk log line to the kernel debugger / Xenia log.
+	xsdk_log_set_dbgprint(false);
+	g_Config.bEnableLogging = true;
+	g_logManager.SetAllLogLevels(LogLevel::LWARNING);
+
+	// Forced Xbox 360 config that the loaded ini must not override. The GPU
+	// backend itself is enforced in Config.cpp (VULKAN4XENON, like D3D11 on
+	// UWP); CPU core, including the PPC JIT, comes from the ini as usual.
 	g_Config.iInternalResolution = 1;
-	g_Config.bSkipDeadbeefFilling = false;
+	g_Config.bVertexDecoderJit = false;
+	// Granular audio sync is untested on this frontend; keep the classic
+	// pitch resampler path that Xbox360/audio.cpp was built around.
+	g_Config.iAudioPlaybackMode = (int)AudioSyncMode::CLASSIC_PITCH;
+	// Stretch PSP 480x272 output to fill the 720p backbuffer.
+	g_Config.displayLayoutLandscape.bDisplayStretch = true;
+	g_Config.displayLayoutLandscape.bDisplayIntegerScale = false;
+	g_Config.displayLayoutLandscape.fDisplayScale = 1.0f;
+	g_Config.displayLayoutLandscape.fDisplayOffsetX = 0.5f;
+	g_Config.displayLayoutLandscape.fDisplayOffsetY = 0.5f;
+	((DisplayLayoutConfig &)g_Config.displayLayoutPortrait).bDisplayStretch = true;
 
 	g_display.pixel_xres = 1280;
 	g_display.pixel_yres = 720;
@@ -546,180 +653,52 @@ int main(int argc, char *argv[]) {
 	g_display.pixel_in_dps_y = 1.0f;
 	g_display.dpi_scale_x = 1.0f;
 	g_display.dpi_scale_y = 1.0f;
-	// Stretch PSP 480x272 output to fill 720p backbuffer on Xbox 360.
-	g_Config.displayLayoutLandscape.bDisplayStretch = true;
-	g_Config.displayLayoutLandscape.bDisplayIntegerScale = false;
-	g_Config.displayLayoutLandscape.fDisplayScale = 1.0f;
-	g_Config.displayLayoutLandscape.fDisplayOffsetX = 0.5f;
-	g_Config.displayLayoutLandscape.fDisplayOffsetY = 0.5f;
-	((DisplayLayoutConfig &)g_Config.displayLayoutPortrait).bDisplayStretch = true;
 
-	g_graphicsContext = new Xbox360Vulkan4XenonContext();
+	Xbox360Vulkan4XenonContext *graphicsContext = new Xbox360Vulkan4XenonContext();
 	std::string gfxError;
-	if (!g_graphicsContext->InitFromRenderThread(&gfxError)) {
-		xsdk_log_write("Graphics init failed: %s (continuing headless)", gfxError.c_str());
-		delete g_graphicsContext;
-		g_graphicsContext = nullptr;
-	}
-
-	Path iso = FindIso();
-
-	CoreParameter coreParam;
-	coreParam.cpuCore = CPUCore::JIT;
-	coreParam.gpuCore = GPUCORE_VULKAN4XENON;
-	coreParam.graphicsContext = g_graphicsContext;
-	coreParam.enableSound = true;
-	coreParam.startBreak = false;
-	coreParam.headLess = false;
-	coreParam.bootFromState = false;
-	coreParam.dumpCompat = false;
-	coreParam.loadGameConfigs = false;
-	coreParam.renderScaleFactor = 1;
-	coreParam.renderWidth = 480;
-	coreParam.renderHeight = 272;
-	// The presentation quad is drawn at PSP_CoreParameter().pixelWidth/Height into the
-	// swapchain. The xsdk present buffers are 1280x720; using 480x272 here only paints
-	// a small corner of the front buffer and leaves the rest at its initial blue fill.
-	coreParam.pixelWidth = 1280;
-	coreParam.pixelHeight = 720;
-	coreParam.bUseVertexDecoderJit = false;
-	coreParam.fastForward = false;
-	coreParam.fileToStart = iso;
-
-	xsdk_log_write("Booting ISO: %s (cpuCore=%d gpuCore=%d)", coreParam.fileToStart.c_str(), (int)coreParam.cpuCore, (int)coreParam.gpuCore);
-
-	if (!PSP_InitStart(coreParam)) {
-		xsdk_log_write("PSP_InitStart failed");
-		g_graphicsContext->Shutdown();
-		delete g_graphicsContext;
-		g_graphicsContext = nullptr;
+	if (!graphicsContext->InitFromRenderThread(&gfxError)) {
+		xsdk_log_write("V4XUI: Graphics init failed: %s", gfxError.c_str());
+		delete graphicsContext;
 		return 1;
 	}
 
-	std::string bootError;
-	while (PSP_InitUpdate(&bootError) == BootState::Booting) {
-		sleep_ms(1, "xbox360-boot");
-	}
-
-	if (!PSP_IsInited()) {
-		xsdk_log_write("Boot FAILED: %s", bootError.c_str());
-		PSP_Shutdown(true);
-		g_graphicsContext->Shutdown();
-		delete g_graphicsContext;
-		g_graphicsContext = nullptr;
-		xsdk_log_write("PPSSPP Xbox360 boot-fail exit");
+	if (!NativeInitGraphics(graphicsContext)) {
+		xsdk_log_write("V4XUI: NativeInitGraphics failed");
+		graphicsContext->Shutdown();
+		delete graphicsContext;
 		return 1;
 	}
+	// After NativeInit's config restore (which resets it: the AllowXInput
+	// setting is only registered on Windows). Without this the pad poller
+	// drops every button, UI and game alike.
+	g_Config.bAllowXInput = true;
+	NativeResized();
 
-	XboxAudioInit();
-
-	xsdk_log_write("Boot complete. Entering run loop.");
+	StartWebDebugger();
 
 	System_Notify(SystemNotification::BOOT_DONE);
-	PSP_UpdateDebugStats(false);
+	xsdk_log_write("V4XUI: entering NativeFrame loop (uiState=%d, bootFile=%s)", (int)GetUIState(),
+		cmdLineOptions.bootFilenames.empty() ? "(browser)" : cmdLineOptions.bootFilenames[0].c_str());
 
-	coreState = CORE_RUNNING_CPU;
-	const DisplayLayoutConfig displayConfig = g_Config.GetDisplayLayoutConfig(DeviceOrientation::Landscape);
-	DisplayLayoutConfig dc = displayConfig;
-	dc.bDisplayStretch = true;
-	dc.bDisplayIntegerScale = false;
-	dc.fDisplayScale = 1.0f;
-	dc.fDisplayOffsetX = 0.5f;
-	dc.fDisplayOffsetY = 0.5f;
-	dc.fDisplayAspectRatio = (1280.0f / 720.0f) / (480.0f / 272.0f);
-	if (gpu) {
-		gpu->BeginHostFrame(dc);
-	}
-	if (g_graphicsContext) g_graphicsContext->BeginFrame();
-	xsdk_log_write("V4X: main loop using per-frame present copy (host frame + gpu copy + EndFrame)");
-	const int kMaxFrames = 2000000;
-	const int blockTicks = (int)usToCycles(1000000 / 60);
-	int frameCount = 0;
-	int loopGuard = 0;
-	const int kMaxLoopGuard = 20000000;
-	xsdk_log_write("V4X: run loop enter frameCount=%d loopGuard=%d coreState=%d", frameCount, loopGuard, (int)coreState);
-	xsdk_log_write("malloc arena at %08X, heap base %08X, brk %08X",
-		(uint32_t)(uintptr_t)__malloc_av_, (uint32_t)(uintptr_t)__malloc_sbrk_base, (uint32_t)(uintptr_t)sbrk(0));
-	// Malloc-arena diagnostics disabled (per-frame scans were a slowdown).
-	// CheckMallocArena("loop-enter", 0, 0);
-
-	while (frameCount < kMaxFrames && loopGuard < kMaxLoopGuard) {
-		++loopGuard;
-		// CheckMallocArena("before-run", frameCount, loopGuard);
-		// Loop heartbeat / RunLoopFor tracing disabled (per-iteration logging adds slowdown).
-		if (coreState == CORE_POWERDOWN || coreState == CORE_RUNTIME_ERROR) {
-			xsdk_log_write("core stop: state=%d at frame %d", (int)coreState, frameCount);
-			break;
+	uint64_t frameCount = 0;
+	while (!g_quitRequested) {
+		PollPads();
+		NativeFrame(graphicsContext);
+		++frameCount;
+#if PPSSPP_TEMP_DIAG
+		if (frameCount % 600 == 0) {
+			xsdk_log_write("V4XUI: host frame %llu uiState=%d", (unsigned long long)frameCount, (int)GetUIState());
 		}
-		if (coreState == CORE_STEPPING_CPU) {
-			coreState = CORE_RUNNING_CPU;
-		}
-		PollXboxPad();
-		PSP_RunLoopFor(blockTicks);
-		// CheckMallocArena("after-run", frameCount, loopGuard);
-		if (coreState != CORE_NEXTFRAME && coreState != CORE_POWERDOWN && coreState != CORE_RUNTIME_ERROR && loopGuard % 10000 == 0) {
-			xsdk_log_write("V4X: forcing CORE_NEXTFRAME fallback loopGuard=%d coreState=%d", loopGuard, (int)coreState);
-			coreState = CORE_NEXTFRAME;
-		}
-		if (coreState == CORE_NEXTFRAME) {
-			if (frameCount == 0)
-				xsdk_log_write("V4X: first CORE_NEXTFRAME reached");
-			coreState = CORE_RUNNING_CPU;
-			// Per-frame present tracing disabled (logging on Xenia adds slowdown).
-			const bool tracePresent = false; (void)tracePresent;
-			// Choose what to display and run the post-shader passes first: they still draw into
-			// the game's own framebuffers. Only then does the swapchain pass start, so the copy
-			// below lands in the image that is presented. This is the order EmuScreen uses.
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: PrepareCopyDisplayToOutput begin", frameCount + 1);
-			if (gpu) gpu->PrepareCopyDisplayToOutput(dc);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: PrepareCopyDisplayToOutput done", frameCount + 1);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: EndHostFrame begin", frameCount + 1);
-			if (gpu) gpu->EndHostFrame();
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: EndHostFrame done", frameCount + 1);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: BeginFrame(present) begin", frameCount + 1);
-			if (g_graphicsContext) g_graphicsContext->BeginFrame();
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: BeginFrame(present) done", frameCount + 1);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: CopyDisplayToOutput begin", frameCount + 1);
-			if (gpu) gpu->CopyDisplayToOutput(dc);
-			// CheckMallocArena("after-present", frameCount, loopGuard);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: CopyDisplayToOutput done", frameCount + 1);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: EndFrame begin", frameCount + 1);
-			if (g_graphicsContext) g_graphicsContext->EndFrame();
-			// CheckMallocArena("after-EndFrame", frameCount, loopGuard);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: EndFrame done", frameCount + 1);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: BeginHostFrame begin", frameCount + 1);
-			if (gpu) gpu->BeginHostFrame(dc);
-			// CheckMallocArena("after-BeginHostFrame", frameCount, loopGuard);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: BeginHostFrame done", frameCount + 1);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: BeginFrame(next) begin", frameCount + 1);
-			if (g_graphicsContext) g_graphicsContext->BeginFrame();
-			// CheckMallocArena("after-BeginFrame", frameCount, loopGuard);
-			if (tracePresent) xsdk_log_write("V4X: present frame %d: BeginFrame(next) done", frameCount + 1);
-			++frameCount;
-			// CheckMallocArena("after-frameCount", frameCount, loopGuard);
-			if (frameCount == 1) {
-				xsdk_log_write("V4X: main.cpp did EndFrame+BeginFrame for frame 1");
-			}
-			if (frameCount % 60 == 0 || frameCount <= 5) {
-				xsdk_log_write("frame %d (emu %lld us)", frameCount, (long long)CoreTiming::GetGlobalTimeUs());
-			}
-		}
+#endif
 	}
 
-	xsdk_log_write("Run loop ended: frames=%d guard=%d state=%d", frameCount, loopGuard, (int)coreState);
-	XboxAudioShutdown();
+	xsdk_log_write("V4XUI: quit requested at host frame %llu, shutting down", (unsigned long long)frameCount);
+	NativeShutdownGraphics(graphicsContext);
+	graphicsContext->Shutdown();
+	delete graphicsContext;
 
-	if (gpu) {
-		gpu->EndHostFrame();
-	}
-	if (g_graphicsContext) g_graphicsContext->EndFrame();
-	PSP_Shutdown(true);
-
-	if (g_graphicsContext) g_graphicsContext->Shutdown();
-	if (g_graphicsContext) delete g_graphicsContext;
-	g_graphicsContext = nullptr;
-	g_threadManager.Teardown();
-	xsdk_log_write("PPSSPP Xbox360 core boot exit");
+	NativeShutdown();
+	xsdk_log_write("PPSSPP Xbox360 UI frontend exit");
 	return 0;
 }
 

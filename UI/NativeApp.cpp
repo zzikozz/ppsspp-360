@@ -677,7 +677,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 #if defined(ASSETS_DIR)
 	g_VFS.Register("", new DirectoryReader(Path(ASSETS_DIR)));
 #endif
-#if !defined(MOBILE_DEVICE) && !defined(_WIN32) && !PPSSPP_PLATFORM(SWITCH)
+#if !defined(MOBILE_DEVICE) && !defined(_WIN32) && !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(XBOX360)
 	g_VFS.Register("", new DirectoryReader(File::GetExeDirectory() / "assets"));
 	g_VFS.Register("", new DirectoryReader(File::GetExeDirectory()));
 	g_VFS.Register("", new DirectoryReader(Path("/usr/local/share/ppsspp/assets")));
@@ -693,6 +693,9 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 #if PPSSPP_PLATFORM(SWITCH)
 	Path assetPath = Path(user_data_path) / "assets";
 	g_VFS.Register("", new DirectoryReader(assetPath));
+#elif PPSSPP_PLATFORM(XBOX360)
+	// Built assets ship next to the XEX, i.e. at game:/assets.
+	g_VFS.Register("", new DirectoryReader(Path("game:/assets")));
 #else
 	g_VFS.Register("", new DirectoryReader(Path("assets")));
 #endif
@@ -779,6 +782,11 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	g_Config.memStickDirectory = DarwinFileSystemServices::appropriateMemoryStickDirectoryToUse();
 #elif PPSSPP_PLATFORM(MAC)
 	g_Config.memStickDirectory = DarwinFileSystemServices::appropriateMemoryStickDirectoryToUse();
+#elif PPSSPP_PLATFORM(XBOX360)
+	// The memstick is game:/ppsspp (the savegame_dir passed to NativeInit);
+	// start the game browser at the game root, where the ISOs are shipped.
+	g_Config.memStickDirectory = Path(savegame_dir);
+	g_Config.defaultCurrentDirectory = Path("game:");
 #elif PPSSPP_PLATFORM(SWITCH)
 	g_Config.memStickDirectory = g_Config.internalDataDirectory / "config/ppsspp";
 #elif PPSSPP_PLATFORM(WINDOWS)
@@ -950,7 +958,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 
 	g_DownloadManager.SetCacheDir(GetSysDirectory(DIRECTORY_APP_CACHE));
 
-#if !PPSSPP_PLATFORM(UWP)
+#if !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 	// The SPIR-V of thin3d's shaders and other fixed ones. Only read on first use, so only by Vulkan.
 	if (g_Config.bShaderCache) {
 		File::CreateFullPath(GetSysDirectory(DIRECTORY_APP_CACHE));
@@ -1174,7 +1182,7 @@ bool NativeInitGraphics(GraphicsContext *graphicsContext) {
 		ImGui_ImplThin3d_CreateDeviceObjects(g_draw);
 	}
 
-#if !PPSSPP_PLATFORM(UWP)
+#if !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 	// Now, rather than only at shutdown: on mobile the app can be killed without one.
 	SaveFixedSPIRVCache();
 #endif
@@ -1239,7 +1247,7 @@ bool CreateGlobalPipelines() {
 void NativeShutdownGraphics(GraphicsContext *graphicsContext) {
 	INFO_LOG(Log::System, "NativeShutdownGraphics begin");
 
-#if !PPSSPP_PLATFORM(UWP)
+#if !PPSSPP_PLATFORM(UWP) && !PPSSPP_PLATFORM(XBOX360)
 	SaveFixedSPIRVCache();
 #endif
 

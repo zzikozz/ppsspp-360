@@ -72,6 +72,16 @@ void UIContext::SetTintSaturation(float tint, float sat) {
 }
 
 void UIContext::Begin() {
+#if PPSSPP_TEMP_DIAG
+	// TEMP-DIAG (UI menu rendering): what layout size does the UI think it has?
+	static float diagW = -1.0f, diagH = -1.0f;
+	if (bounds_.w != diagW || bounds_.h != diagH) {
+		diagW = bounds_.w; diagH = bounds_.h;
+		WARN_LOG(Log::G3D, "TEMP-DIAG uictx bounds=(%.1f,%.1f,%.1f,%.1f) dp=(%d,%d) dpi=(%.3f,%.3f) fontScale=(%.3f,%.3f)",
+			bounds_.x, bounds_.y, bounds_.w, bounds_.h, g_display.dp_xres, g_display.dp_yres,
+			g_display.dpi_scale_x, g_display.dpi_scale_y, fontScaleX_, fontScaleY_);
+	}
+#endif
 	BeginPipeline(ui_pipeline_, sampler_);
 }
 

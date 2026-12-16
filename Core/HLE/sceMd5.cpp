@@ -71,7 +71,7 @@ struct PSPMd5Context {
 	PSPContextTotalLen totalLen;  // total bytes fed in so far
 	u8 buf[64];
 
-	u64 TotalLen() const { return ((u64)totalLen.hi << 32) | totalLen.lo; }
+	u64 TotalLen() const { return ((u64)totalLen.hi << 32) | (u64)totalLen.lo; }
 	void SetTotalLen(u64 len) { totalLen.lo = (u32)len; totalLen.hi = (u32)(len >> 32); }
 };
 
@@ -213,7 +213,7 @@ struct PSPSha1Context {
 	PSPContextTotalLen totalLen;
 	u8 buf[64];
 
-	u64 TotalLen() const { return ((u64)totalLen.hi << 32) | totalLen.lo; }
+	u64 TotalLen() const { return ((u64)totalLen.hi << 32) | (u64)totalLen.lo; }
 	void SetTotalLen(u64 len) { totalLen.lo = (u32)len; totalLen.hi = (u32)(len >> 32); }
 };
 

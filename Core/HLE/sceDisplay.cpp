@@ -1136,6 +1136,9 @@ void __DisplaySetFramebuf(u32 topaddr, int linesize, int pixelFormat, int sync) 
 
 // Some games (GTA) never call this during gameplay, so bad place to put a framerate counter.
 int sceDisplaySetFramebuf(MIPSState *mips, u32 topaddr, int linesize, int pixelformat, int sync) {
+#if PPSSPP_TEMP_DIAG
+	{ static int c = 0; if (++c <= 20 || (c % 1000) == 0) NOTICE_LOG(Log::sceDisplay, "TEMP-DIAG SetFramebuf #%d top=%08x stride=%d fmt=%d sync=%d ticks=%lld", c, topaddr, linesize, pixelformat, sync, (long long)CoreTiming::GetTicks(mips)); }  // TEMP-DIAG
+#endif
 	if (sync != PSP_DISPLAY_SETBUF_IMMEDIATE && sync != PSP_DISPLAY_SETBUF_NEXTFRAME) {
 		return hleLogError(Log::sceDisplay, SCE_KERNEL_ERROR_INVALID_MODE, "invalid sync mode");
 	}

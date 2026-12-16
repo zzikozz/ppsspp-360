@@ -343,6 +343,18 @@ void ISOFileSystem::ReadDirectory(TreeEntry *root) const {
 		}
 	}
 	root->valid = true;
+#if PPSSPP_TEMP_DIAG
+	// TEMP-DIAG (v4x menu investigation): dump USRDIR listing once. Remove after.
+	if (root->name == "USRDIR") {
+		bool hasMain = false;
+		for (auto *c : root->children) {
+			if (c->name == "MAINMENUENG.XML" || c->name == "MAINMENU.XML")
+				hasMain = true;
+		}
+		NOTICE_LOG(Log::FileSystem, "V4XDIR USRDIR children=%d hasMainMenu=%d dirsize=%u startsector=%u",
+			(int)root->children.size(), (int)hasMain, root->dirsize, root->startsector);
+	}
+#endif
 }
 
 const ISOFileSystem::TreeEntry *ISOFileSystem::GetFromPath(std::string_view path, bool catchError) {

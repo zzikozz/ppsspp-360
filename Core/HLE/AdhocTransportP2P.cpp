@@ -195,7 +195,7 @@ int P2PTransport::DoBlockingPtpRecv(AdhocSocketRequest &req, s64 &result) {
 
 	int ret = 0;
 	int sockerr = 0;
-	ret = ptpRecvFromPeer(sock, (char*)req.buffer, std::max(0, *req.length), &sockerr);
+	ret = ptpRecvFromPeer(sock, (char*)req.buffer, std::max(0, (int)*req.length), &sockerr);
 
 	// Received Data. POSIX: May received 0 bytes when the remote peer already closed the connection.
 	if (ret > 0) {
@@ -755,7 +755,7 @@ int P2PTransport::PtpAccept(int id, SceNetEtherAddr *addr, uint16_t *port, int t
 		if (flag == 0) {
 			// Simulate blocking behaviour with non-blocking socket
 			u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | ptpsocket.id;
-			return WaitBlockingAdhocSocket(threadSocketId, PTP_ACCEPT, id, nullptr, nullptr, timeout, addr, port, "ptp accept");
+			return WaitBlockingAdhocSocket(threadSocketId, PTP_ACCEPT, id, nullptr, nullptr, timeout, (SceNetEtherAddr*)addr, (u16_le*)port, "ptp accept");
 		}
 		// Prevent spamming Debug Log with retries of non-bocking socket
 		else {
@@ -765,7 +765,7 @@ int P2PTransport::PtpAccept(int id, SceNetEtherAddr *addr, uint16_t *port, int t
 
 	// Accepted New Connection
 	if (newsocket > 0) {
-		int newid = AcceptPtpSocket(id, newsocket, peeraddr, addr, port);
+		int newid = AcceptPtpSocket(id, newsocket, peeraddr, (SceNetEtherAddr*)addr, (u16_le*)port);
 		if (newid >= 0)
 			return newid;
 	}
@@ -988,7 +988,7 @@ int P2PTransport::PtpSend(int id, const char *data, int *len, int timeout, int f
 
 		// Simulate blocking behaviour with non-blocking socket
 		u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | ptpsocket.id;
-		return WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (void*)data, len, timeout, nullptr, nullptr, "ptp send");
+		return WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (s32_le*)data, (s32_le*)len, timeout, nullptr, nullptr, "ptp send");
 	}
 
 	DEBUG_LOG(Log::sceNet, "sceNetAdhocPtpSend[%i:%u -> %s:%u]: Result:%i (Error:%i)", id, ptpsocket.lport, mac2str(&ptpsocket.paddr).c_str(), ptpsocket.pport, sent, error);
@@ -1018,7 +1018,7 @@ int P2PTransport::PtpRecv(int id, void *buf, int *len, int timeout, int flag) {
 		if (flag == 0) {
 			// Simulate blocking behaviour with non-blocking socket
 			u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | ptpsocket.id;
-			return WaitBlockingAdhocSocket(threadSocketId, PTP_RECV, id, buf, len, timeout, nullptr, nullptr, "ptp recv");
+			return WaitBlockingAdhocSocket(threadSocketId, PTP_RECV, id, (s32_le*)buf, (s32_le*)len, timeout, nullptr, nullptr, "ptp recv");
 		}
 
 		return hleLogVerbose(Log::sceNet, SCE_NET_ADHOC_ERROR_WOULD_BLOCK, "would block");

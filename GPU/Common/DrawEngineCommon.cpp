@@ -1347,6 +1347,17 @@ int DrawEngineCommon::ExtendNonIndexedPrim(const uint32_t *cmd, const uint32_t *
 }
 
 void DrawEngineCommon::SkipPrim(GEPrimitiveType prim, int vertexCount, const VertexDecoder *dec, int *bytesRead) {
+	// TEMP-DIAG (v4x menu investigation): log bounding-box-culled prims at menu time.
+	{
+		static int skipLogCount = 0;
+		if (gpuStats.totals.numFlips >= 700 && skipLogCount < 200) {
+			skipLogCount++;
+			NOTICE_LOG(Log::G3D, "V4XSKIP flips=%d prim=%d verts=%d texEn=%d texAddr=%08x texFmt=%d thru=%d curRT=%d,%d scissor=%d,%d-%d,%d skipReason=%08x",
+				(int)gpuStats.totals.numFlips, (int)prim, vertexCount, (int)gstate.isTextureMapEnabled(), gstate.getTextureAddress(0), (int)gstate.getTextureFormat(),
+				(int)gstate.isModeThrough(), gstate_c.curRTWidth, gstate_c.curRTHeight,
+				gstate.getScissorX1(), gstate.getScissorY1(), gstate.getScissorX2(), gstate.getScissorY2(), (unsigned)gstate_c.skipDrawReason);
+		}
+	}
 	if (!indexGen.PrimCompatible(prevPrim_, prim)) {
 		Flush();
 	}

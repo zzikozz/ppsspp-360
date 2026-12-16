@@ -24,6 +24,7 @@
 #include <cstring>
 
 #include "Common/Log.h"
+#include "Common/Log/LogManager.h"  // TEMP-DIAG hleCurrentThreadName
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/MemMap.h"
@@ -52,7 +53,8 @@ static void NoBlockExits() {
 
 PPCJitBackend::PPCJitBackend(JitOptions &jitopt)
 	: jo(jitopt) {
-	// Scaffolding is generic-only; don't try to link blocks (no custom exits are emitted).
+	// Native integer/memory/compare/shift lowering plus linked exits; everything else
+	// falls back to CompIR_Generic (DoIRInst).
 	jo.enableBlocklink = true;
 	jo.useStaticAlloc = true;
 	jo.optimizeForInterpreter = false;
@@ -64,9 +66,144 @@ PPCJitBackend::PPCJitBackend(JitOptions &jitopt)
 PPCJitBackend::~PPCJitBackend() {
 }
 
+// TEMP-DIAG: wake gate shared by the entry probes below.
+static bool diagWakeEnabled = false;
+
+// TEMP-DIAG: log runtime block entries (main thread, post-wake range).
+static void ExecDiag(MIPSState *mips, u32 startPC) {
+	if (!::hleCurrentThreadName || strcmp(::hleCurrentThreadName, "main"))
+		return;
+	static bool enabled = false;
+	if (startPC == 0x088dd308) {
+		enabled = true;
+		diagWakeEnabled = true;
+	}
+	if (!enabled)
+		return;
+	static int n = 0;
+	static u32 lastPC = 0xFFFFFFFF;
+	if (startPC == lastPC)
+		return;
+	lastPC = startPC;
+#if PPSSPP_TEMP_DIAG
+	if (n < 400000)
+		NOTICE_LOG(Log::JIT, "TEMP-DIAG execjit #%d %08x", ++n, startPC);
+#endif
+}
+
+// TEMP-DIAG: log values at block 0891069c entry.
+static void Diag69c(MIPSState *mips) {
+	static int n = 0;
+	if (++n > 20)
+		return;
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG 69c #%d a0=%08x s1=%08x a1=%08x global50=%08x global54=%08x", n,
+		mips->r[4], mips->r[17], mips->r[5],
+		Memory::ReadUnchecked_U32(0x089f7a50), Memory::ReadUnchecked_U32(0x089f7a54));
+#endif
+}
+
+// TEMP-DIAG: log values at block 08910a6c entry.
+static void DiagA6c(MIPSState *mips) {
+	if (!diagWakeEnabled || !::hleCurrentThreadName || strcmp(::hleCurrentThreadName, "main"))
+		return;
+	static int n = 0;
+	if (++n > 20)
+		return;
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG a6c #%d a0=%08x a1=%08x s1=%08x ra=%08x global50=%08x", n,
+		mips->r[4], mips->r[5], mips->r[17], mips->r[31], Memory::ReadUnchecked_U32(0x089f7a50));
+#endif
+}
+
+// TEMP-DIAG: log values at block 08993628 entry (post-wake, main only).
+static void Diag93628(MIPSState *mips) {
+	if (!diagWakeEnabled || !::hleCurrentThreadName || strcmp(::hleCurrentThreadName, "main"))
+		return;
+	static int n = 0;
+	if (++n > 10)
+		return;
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG 3628 #%d a0=%08x a1=%08x a2=%08x a3=%08x s0=%08x s1=%08x s2=%08x s3=%08x s4=%08x s5=%08x s6=%08x s7=%08x sp=%08x ra=%08x lo=%08x hi=%08x", n,
+		mips->r[4], mips->r[5], mips->r[6], mips->r[7], mips->r[16], mips->r[17], mips->r[18], mips->r[19], mips->r[20], mips->r[21], mips->r[22], mips->r[23], mips->r[29], mips->r[31], mips->lo, mips->hi);
+#endif
+}
+
+// TEMP-DIAG: log values at spin block 08933a78 entry; dump pointed words when plausible.
+static u32 DiagWord(u32 p) {
+	if (p >= 0x04000000 && p < 0x0c000000)
+		return Memory::ReadUnchecked_U32(p);
+	return 0x11111111;
+}
+static void DiagSpin(MIPSState *mips) {
+	if (!::hleCurrentThreadName || strcmp(::hleCurrentThreadName, "main"))
+		return;
+	static int n = 0;
+	++n;
+	static int printed = 0;
+	if ((n > 30 && (n % 500) != 0) || ++printed > 500)
+		return;
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG spin #%d pc=%08x a0=%08x a1=%08x a2=%08x a3=%08x s0=%08x s1=%08x s2=%08x s3=%08x s4=%08x s5=%08x s6=%08x s7=%08x t0=%08x t1=%08x t2=%08x t3=%08x t4=%08x t5=%08x t6=%08x t7=%08x t8=%08x t9=%08x sp=%08x ra=%08x *a0=%08x *s0=%08x *s1=%08x *s2=%08x *s3=%08x *s4=%08x [sp10]=%08x [sp20]=%08x [sp28]=%08x *t4=%08x", n, mips->pc,
+		mips->r[4], mips->r[5], mips->r[6], mips->r[7], mips->r[16], mips->r[17], mips->r[18], mips->r[19], mips->r[20], mips->r[21], mips->r[22], mips->r[23],
+		mips->r[8], mips->r[9], mips->r[10], mips->r[11], mips->r[12], mips->r[13], mips->r[14], mips->r[15], mips->r[24], mips->r[25], mips->r[29], mips->r[31],
+		DiagWord(mips->r[4]), DiagWord(mips->r[16]), DiagWord(mips->r[17]), DiagWord(mips->r[18]), DiagWord(mips->r[19]), DiagWord(mips->r[20]),
+		DiagWord(mips->r[29] + 0x10), DiagWord(mips->r[29] + 0x20), DiagWord(mips->r[29] + 0x28), DiagWord(mips->r[12]));
+#endif
+}
+
+// TEMP-DIAG: log values at block 0893d514 entry (faulting block).
+static void DiagD514(MIPSState *mips) {
+	if (!::hleCurrentThreadName || strcmp(::hleCurrentThreadName, "main"))
+		return;
+	static int n = 0;
+	if (++n > 30)
+		return;
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG d514 #%d a0=%08x a1=%08x a2=%08x a3=%08x s0=%08x s1=%08x s2=%08x s3=%08x s4=%08x s5=%08x s6=%08x s7=%08x t0=%08x t1=%08x t2=%08x t3=%08x t4=%08x t5=%08x t6=%08x t7=%08x t8=%08x t9=%08x sp=%08x ra=%08x", n,
+		mips->r[4], mips->r[5], mips->r[6], mips->r[7], mips->r[16], mips->r[17], mips->r[18], mips->r[19], mips->r[20], mips->r[21], mips->r[22], mips->r[23],
+		mips->r[8], mips->r[9], mips->r[10], mips->r[11], mips->r[12], mips->r[13], mips->r[14], mips->r[15], mips->r[24], mips->r[25], mips->r[29], mips->r[31]);
+#endif
+}
+
+// TEMP-DIAG: mid-block probe for 0891069c (values passed in registers, no flush).
+static void Diag69cMid(MIPSState *mips, u32 stage, u32 a0, u32 s1, u32 a1) {
+	static int n = 0;
+	if (++n > 40)
+		return;
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG 69cmid #%d stage=%u a0=%08x s1=%08x a1=%08x global=%08x", n, stage,
+		a0, s1, a1, Memory::ReadUnchecked_U32(0x089f7a50));
+#endif
+}
+
+// TEMP-DIAG: call without flushing the regcache (callee-saved slots survive).
+void PPCJitBackend::CallCppNoFlushDiag(const void *func) {
+	LI32Z(SCRATCH1, (u32)(uintptr_t)func);
+	MTCTR(SCRATCH1);
+	BCTRL();
+}
+
+// TEMP-DIAG: log loop-check values at block 08995cb0 entry.
+static void LoopDiag(MIPSState *mips) {
+	static int n = 0;
+	if (++n > 50 && (n % 1000) != 0)
+		return;
+	u32 a0 = mips->r[4];   // a0
+	u32 s5 = mips->r[21];  // s5
+	u32 s3 = mips->r[19];  // s3
+	u32 f8 = Memory::ReadUnchecked_U32(a0 + 8);
+	u32 s3_10 = Memory::ReadUnchecked_U32(s3 + 0x10);
+	u32 s3_8 = Memory::ReadUnchecked_U32(s3 + 8);
+	u32 s3_0 = Memory::ReadUnchecked_U32(s3);
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG loop #%d a0=%08x *(a0+8)=%08x s5=%08x s3=%08x *(s3)=%08x *(s3+8)=%08x *(s3+10)=%08x pc=%08x", n, a0, f8, s5, s3, s3_0, s3_8, s3_10, mips->pc);
+#endif
+}
+
 void PPCJitBackend::CallCpp(const void *func) {
 	regs_.FlushAll();   // anything outside emitted code can read/write MIPSState
-	LI32(SCRATCH1, (u32)(uintptr_t)func);
+	LI32Z(SCRATCH1, (u32)(uintptr_t)func);
 	MTCTR(SCRATCH1);
 	BCTRL();
 }
@@ -77,11 +214,62 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 
 	BeginWrite(std::min(GetSpaceLeft(), (size_t)(count * 32 + 64)));
 
+	const u8 *blockCheckedStart = GetCodePointer();
+
+	// Linked exits enter at checkedOffset, where the downcount is checked; the block shadow
+	// enters at entryOffset, after it, since the dispatcher has checked already.
+	bool wroteCheckedOffset = false;
+	if (jo.enableBlocklink && !jo.useBackJump) {
+		SetBlockCheckedOffset(block_num, (int)GetOffset(GetCodePointer()));
+		wroteCheckedOffset = true;
+
+		LWZ(SCRATCH1, CTXREG, (s32)offsetof(MIPSState, downcount));
+		CMPWI(SCRATCH1, 0);
+		FixupBranch normalEntry = BGE();
+		LI32(R3, startPC);
+		BranchAbs(outerLoopPCInSCRATCH1_);
+		SetJumpTarget(normalEntry);
+	}
+
 	const u8 *blockStart = GetCodePointer();
 	SetBlockEntry(block_num, startPC, (int)GetOffset(blockStart));
 	compilingBlockNum_ = block_num;
 
+
+	// TEMP-DIAG: probe values at 08993628 entry.
+	if (startPC == 0x08993628) {
+		MR(R3, CTXREG);
+		CallCpp((const void *)&Diag93628);
+	}
+
+	// TEMP-DIAG: probe values at faulting block 0893d514 entry.
+	if (startPC == 0x0893d514) {
+		MR(R3, CTXREG);
+		CallCpp((const void *)&DiagD514);
+	}
+
+	// TEMP-DIAG: probe values at spin block entries.
+	if (startPC == 0x08933a78 || startPC == 0x08939b08 || startPC == 0x0893401c || startPC == 0x08935808) {
+		MR(R3, CTXREG);
+		CallCpp((const void *)&DiagSpin);
+	}
+
+	// TEMP-DIAG: probe values at 08910a6c entry.
+	if (startPC == 0x08910a6c) {
+		MR(R3, CTXREG);
+		CallCpp((const void *)&DiagA6c);
+	}
+
+
 	regs_.Start(startPC, instructions, count);
+	// TEMP-DIAG: trace blocks compiled in the post-wake path range.
+	if (startPC >= 0x088dd300 && startPC < 0x08997000) {
+		static int diagCompile = 0;
+#if PPSSPP_TEMP_DIAG
+		if (++diagCompile <= 500)
+			NOTICE_LOG(Log::JIT, "TEMP-DIAG compile #%d %08x", diagCompile, startPC);
+#endif
+	}
 
 	std::vector<const u8 *> &addresses = irAddresses_;
 	addresses.clear();
@@ -91,6 +279,16 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 		addresses.push_back(GetCodePtr());
 
 		CompileIRInst(inst);
+
+		// TEMP-DIAG: non-flushing probes in 0891069c after Load32 (idx3) and SltUConst (idx10).
+		if (false && startPC == 0x0891069c && (i == 3 || i == 10 || i == 11 || i == 12)) {
+			MR(R3, CTXREG);
+			LI32(R4, (u32)i);
+			LoadGPR(R5, MIPS_REG_A0);
+			LoadGPR(R6, MIPS_REG_S1);
+			LoadGPR(R7, MIPS_REG_A1);
+			CallCppNoFlushDiag((const void *)&Diag69cMid);
+		}
 
 		// Safety check, in case we get a bunch of really large jit ops without a lot of branching.
 		if (GetSpaceLeft() < 0x800) {
@@ -112,14 +310,67 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 	}
 
 	// Always record this, even if block link is disabled - it's used for size calc.
-	SetBlockCheckedOffset(block_num, (int)GetOffset(GetCodePointer()));
+	if (!wroteCheckedOffset) {
+		SetBlockCheckedOffset(block_num, (int)GetOffset(GetCodePointer()));
+	}
 
 	RecordIRAddresses(block_num, addresses);
+
+	// TEMP-DIAG: dump IR for blocks in the delay-loop neighborhood.
+	if ((startPC >= 0x08995b00 && startPC < 0x08995e00) || (startPC >= 0x088dd1a0 && startPC < 0x088dd260) || (startPC >= 0x08910600 && startPC < 0x08910b00) || (startPC >= 0x08993500 && startPC < 0x08993800) || (startPC >= 0x08933800 && startPC < 0x08936200) || (startPC >= 0x08939b00 && startPC < 0x0893a200) || (startPC >= 0x0893d000 && startPC < 0x0893e000) || (startPC >= 0x08940100 && startPC < 0x08940200) || (startPC >= 0x0893f100 && startPC < 0x0893f200) || (startPC >= 0x088b2000 && startPC < 0x088b3000)) {
+#if PPSSPP_TEMP_DIAG
+		NOTICE_LOG(Log::JIT, "TEMP-DIAG IRBLOCK %08x", startPC);
+#endif
+		for (int i = 0; i < count; ++i) {
+			char buf[256];
+			DisassembleIR(buf, sizeof(buf), instructions[i]);
+			NOTICE_LOG(Log::JIT, "IR %s", buf);
+		}
+	}
+
+	// TEMP-DIAG: map pool offsets to guest blocks (fault-address lookup).
+	{
+		static int coff = 0;
+		if (++coff <= 100000) {
+			const IRNativeBlock *nb = GetNativeBlock(block_num);
+#if PPSSPP_TEMP_DIAG
+			NOTICE_LOG(Log::JIT, "TEMP-DIAG coff #%d block=%d pc=%08x entry=%d checked=%d start=%d len=%d", coff, block_num, startPC,
+				nb ? nb->entryOffset : -1, nb ? nb->checkedOffset : -1, GetBlockCodeStart(block_num), len);
+#endif
+		}
+	}
 
 	regs_.FlushAll();   // safety; block should already flush at its exit
 
 	EndWrite();
-	PPCGen::FlushIcacheSection(blockStart, GetCodePointer());
+	// Flush from the checked prologue, not just the entry: when the prologue sits in the
+	// previous block's cache line, that line is otherwise never invalidated and linked
+	// entries execute stale bytes there.
+	PPCGen::FlushIcacheSection(blockCheckedStart, GetCodePointer());
+#if PPSSPP_PLATFORM(XBOX360)
+	// TEMP-DIAG: dump emitted bytes for faulting block 088b25f8 (from checked prologue).
+	if (startPC == 0x088b25f8) {
+		const u8 *p = GetBasePtr() + GetNativeBlock(block_num)->checkedOffset;
+		const u8 *e = GetCodePointer();
+		NOTICE_LOG(Log::JIT, "PPCBLOCK25 bs=%d be=%d", GetNativeBlock(block_num)->checkedOffset, (int)(e - p));
+		for (const u8 *q = p; q < e; q += 4) {
+			u32 w;
+			memcpy(&w, q, 4);
+			NOTICE_LOG(Log::JIT, "PB25 %04x %08x", (unsigned)(q - p), w);
+		}
+	}
+	// TEMP-DIAG: dump emitted bytes for block 0891069c.
+	if (startPC == 0x0891069c) {
+		const u8 *p = GetBasePtr() + GetBlockCodeStart(block_num);
+		const u8 *e = GetCodePointer();
+		NOTICE_LOG(Log::JIT, "PPCBLOCK69 bs=%d be=%d", GetBlockCodeStart(block_num), (int)(e - p));
+		for (const u8 *q = p; q < e; q += 4) {
+			u32 w;
+			memcpy(&w, q, 4);
+			NOTICE_LOG(Log::JIT, "PB69 %04x %08x", (unsigned)(q - p), w);
+		}
+	}
+#endif
 	compilingBlockNum_ = -1;
 
 	return true;
@@ -135,6 +386,9 @@ void PPCJitBackend::CompIR_Generic(IRInst inst) {
 	memcpy(&value, &inst, sizeof(inst));
 
 	// DoIRInst(uint64_t inst, MIPSState *mips) -> uint32_t
+	// The Xenon ABI passes the 64-bit argument whole in r3 and mips in r4 (verified by
+	// compiling a forwarding callee: the compiler combines hi/lo into r3 and moves the
+	// pointer argument into r4 before the bl).
 	LI64(R3, value);
 	MR(R4, CTXREG);
 	CallCpp((const void *)&DoIRInst);
@@ -285,7 +539,8 @@ void PPCJitBackend::CompIR_Shift(IRInst inst) {
 	case IROp::Sar:
 		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); SRAW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
 	case IROp::Ror:
-		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); RLWNM(R3, R3, R4, 0, 31); StoreGPR(inst.dest, R3); break;
+		// IR rotates right; RLWNM rotates left by its count, which masks to 5 bits.
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); LI(R5, 32); SUBF(R4, R4, R5); RLWNM(R3, R3, R4, 0, 31); StoreGPR(inst.dest, R3); break;
 	case IROp::ShlImm:
 		LoadGPR(R3, inst.src1); SLWI(R3, R3, sh); StoreGPR(inst.dest, R3); break;
 	case IROp::ShrImm:
@@ -293,7 +548,7 @@ void PPCJitBackend::CompIR_Shift(IRInst inst) {
 	case IROp::SarImm:
 		LoadGPR(R3, inst.src1); SRAWI(R3, R3, sh); StoreGPR(inst.dest, R3); break;
 	case IROp::RorImm:
-		LoadGPR(R3, inst.src1); RLWINM(R3, R3, sh & 31, 0, 31); StoreGPR(inst.dest, R3); break;
+		LoadGPR(R3, inst.src1); RLWINM(R3, R3, (32 - sh) & 31, 0, 31); StoreGPR(inst.dest, R3); break;
 	default:
 		CompIR_Generic(inst); break;
 	}
@@ -311,7 +566,9 @@ void PPCJitBackend::CompIR_Compare(IRInst inst) {
 		LoadGPR(R4, inst.src2); CMPLW(R3, R4);
 		break;
 	case IROp::SltConst:
-		CMPWI(R3, (s32)inst.constant);
+		// CMPWI would only compare against a sign-extended 16-bit immediate, but the
+		// constant here can be any 32-bit value (e.g. folded from a constant register).
+		LI32(R4, inst.constant); CMPW(R3, R4);
 		break;
 	case IROp::SltUConst:
 		LI32(R4, inst.constant); CMPLW(R3, R4);
@@ -335,10 +592,25 @@ void PPCJitBackend::EmitGuestPtr(PPCGen::PPCReg dst, u8 src1, u32 constant) {
 	// MASKED_PSP_MEMORY: address & MEMVIEW32_MASK
 	LI32(R4, (u32)Memory::MEMVIEW32_MASK);
 	AND(dst, dst, R4);
+#ifdef NO_MMAP
+	// The malloc arena backs only the first 192 MB of the masked range; redirect stray
+	// addresses past it to the dummy zero page (see Memory::ArenaPtr).
+	LI32(R4, 0x0C000000);
+	CMPLW(dst, R4);
+	PPCGen::FixupBranch notStray = BLT();
+	ANDI(R5, dst, 0xFFFF);
+	LI32Z(R4, (u32)(uintptr_t)Memory::ArenaStrayPage());
+	ADD(dst, R4, R5);
+	PPCGen::FixupBranch strayDone = B();
+	SetJumpTarget(notStray);
+#endif
 	// + space->base
 	LWZ(R4, CTXREG, (s32)OFF_SPACE);
 	LWZ(R4, R4, (s32)offsetof(Memory::AddressSpace, base));
 	ADD(dst, R4, dst);
+#ifdef NO_MMAP
+	SetJumpTarget(strayDone);
+#endif
 }
 
 void PPCJitBackend::CompIR_Load(IRInst inst) {
@@ -435,27 +707,47 @@ void PPCJitBackend::CompIR_Exit(IRInst inst) {
 
 void PPCJitBackend::CompIR_ExitIf(IRInst inst) {
 	// Conditional exits to inst.constant. Not-taken falls through.
-	PPCGen::FixupBranch notTaken;
+	// Load the operands, then flush, then compare+branch: the flush must run on BOTH
+	// paths (like ARM64), because our FlushAll clears the tracker. Flushing only on
+	// the taken path lost dirty results whenever the branch was not taken.
 	switch (inst.op) {
 	case IROp::ExitToConstIfEq:
 	case IROp::ExitToConstIfNeq:
 		LoadGPR(R3, inst.src1);
 		LoadGPR(R4, inst.src2);
-		CMPW(R3, R4);
-		notTaken = (inst.op == IROp::ExitToConstIfEq) ? BNE() : BEQ();
 		break;
 	case IROp::ExitToConstIfGtZ:
-		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BLE(); break;  // not >0
 	case IROp::ExitToConstIfGeZ:
-		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BLT(); break;  // not >=0
 	case IROp::ExitToConstIfLtZ:
-		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BGE(); break;  // not <0
 	case IROp::ExitToConstIfLeZ:
-		LoadGPR(R3, inst.src1); CMPWI(R3, 0); notTaken = BGT(); break;  // not <=0
+		LoadGPR(R3, inst.src1);
+		break;
 	default:
 		CompIR_Generic(inst); return;  // OptExit* / FP exits: generic
 	}
-	FlushAll();   // runs on both paths; WriteConstExit follows only when taken
+	FlushAll();
+	PPCGen::FixupBranch notTaken;
+	switch (inst.op) {
+	case IROp::ExitToConstIfEq:
+		CMPW(R3, R4);
+		notTaken = BNE();
+		break;
+	case IROp::ExitToConstIfNeq:
+		CMPW(R3, R4);
+		notTaken = BEQ();
+		break;
+	case IROp::ExitToConstIfGtZ:
+		CMPWI(R3, 0); notTaken = BLE(); break;  // not >0
+	case IROp::ExitToConstIfGeZ:
+		CMPWI(R3, 0); notTaken = BLT(); break;  // not >=0
+	case IROp::ExitToConstIfLtZ:
+		CMPWI(R3, 0); notTaken = BGE(); break;  // not <0
+	case IROp::ExitToConstIfLeZ:
+		CMPWI(R3, 0); notTaken = BGT(); break;  // not <=0
+	default:
+		_assert_msg_(false, "unreachable");
+		break;
+	}
 	WriteConstExit(inst.constant);
 	SetJumpTarget(notTaken);
 }
@@ -464,6 +756,13 @@ void PPCJitBackend::OverwriteExit(int srcOffset, int len, int block_num) {
 	const IRNativeBlock *nativeBlock = GetNativeBlock(block_num);
 	if (!nativeBlock)
 		return;
+	{
+		static int nlink = 0;
+#if PPSSPP_TEMP_DIAG
+		if (++nlink <= 100000)
+			NOTICE_LOG(Log::JIT, "TEMP-DIAG link #%d src=%d len=%d block=%d pc=%08x checked=%d", nlink, srcOffset, len, block_num, nativeBlock->startPC, nativeBlock->checkedOffset);
+#endif
+	}
 
 	u8 *writable = GetWritablePtrFromCodePtr(GetBasePtr()) + srcOffset;
 	PPCEmitter emitter;
@@ -503,6 +802,9 @@ void PPCJitBackend::ClearAllBlocks() {
 
 void PPCJitBackend::InvalidateBlock(int block_num) {
 	const IRNativeBlock *nativeBlock = GetNativeBlock(block_num);
+#if PPSSPP_TEMP_DIAG
+	NOTICE_LOG(Log::JIT, "TEMP-DIAG inval block=%d pc=%08x entry=%d", block_num, nativeBlock->startPC, nativeBlock->entryOffset);
+#endif
 	int offset = nativeBlock->entryOffset;
 	u8 *writable = GetWritablePtrFromCodePtr(GetBasePtr()) + offset;
 

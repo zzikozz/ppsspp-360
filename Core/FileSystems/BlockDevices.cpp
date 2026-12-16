@@ -262,6 +262,10 @@ BlockDevice *ConstructBlockDevice(FileLoader *fileLoader, std::string *errorStri
 
 	if (!device) {
 		device = new UDFFileBlockDevice(fileLoader);
+		// TEMP-DIAG (v4x menu investigation): why did the UDF probe fail? Remove after.
+#if PPSSPP_TEMP_DIAG
+		NOTICE_LOG(Log::Loader, "V4XUDD udf ok=%d err=%s", (int)device->IsOK(), device->ErrorString().c_str());
+#endif
 		if (!device->IsOK()) {
 			delete device;
 			device = nullptr;

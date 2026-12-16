@@ -118,12 +118,15 @@ void BaseUpdateUniforms(UB_VS_FS_Base *ub, uint64_t dirtyUniforms, bool useBuffe
 		ub->xywh[1] = (float)gstate_c.curRTOffsetY;
 		ub->xywh[2] = (float)(2.0 / gstate_c.curRTWidth);  // intentionally do double precision here.
 		ub->xywh[3] = (float)(2.0 / gstate_c.curRTHeight);
+#if PPSSPP_TEMP_DIAG
+		{ static int xywhLog = 0; if (xywhLog < 30 || (xywhLog++ % 500) == 0) NOTICE_LOG(Log::G3D, "TEMP-DIAG xywh #%d off=%d,%d rt=%d,%d xywh=%g,%g,%g,%g flips=%d", xywhLog, gstate_c.curRTOffsetX, gstate_c.curRTOffsetY, gstate_c.curRTWidth, gstate_c.curRTHeight, ub->xywh[0], ub->xywh[1], ub->xywh[2], ub->xywh[3], (int)gpuStats.totals.numFlips); }
 
 		ub->rotation = useBufferedRendering ? 0 : (float)g_display.rotation;
 	}
 
 	if (dirtyUniforms & DIRTY_RASTER_OFFSET) {
 		ub->rasterOffset[0] = gstate.getOffsetX();
+#endif
 		ub->rasterOffset[1] = gstate.getOffsetY();
 		ub->minZmaxZ[0] = (float)gstate.getDepthRangeMin();
 		ub->minZmaxZ[1] = (float)gstate.getDepthRangeMax();

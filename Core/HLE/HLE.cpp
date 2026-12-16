@@ -110,14 +110,14 @@ struct HLEMipsCallStack {
 	u32_le nextOff;
 	union {
 		struct {
-			u32_le func;
-			u32_le actionIndex;
-			u32_le argc;
+			u32 func;
+			u32 actionIndex;
+			u32 argc;
 		};
 		struct {
-			u32_le ra;
-			u32_le v0;
-			u32_le v1;
+			u32 ra;
+			u32 v0;
+			u32 v1;
 		};
 	};
 };
@@ -1243,6 +1243,18 @@ void CallSyscallWithPC(MIPSState *mips, MIPSOpcode op, u32 pc) {
 		return;
 	}
 	PROFILE_LABEL(info->name);
+
+	// TEMP-DIAG: trace syscalls from the main thread.
+	{
+		extern const char *hleCurrentThreadName;
+		if (hleCurrentThreadName && (!strcmp(hleCurrentThreadName, "main") || !strcmp(hleCurrentThreadName, "CBHandler"))) {
+			static int sc = 0;
+#if PPSSPP_TEMP_DIAG
+			if (++sc <= 300 || (sc % 1000) == 0)
+				NOTICE_LOG(Log::HLE, "TEMP-DIAG syscall #%d %s ra=%08x a0=%08x a1=%08x a2=%08x a3=%08x pc=%08x", sc, info->name ? info->name : "?", mips->r[MIPS_REG_RA], mips->r[MIPS_REG_A0], mips->r[MIPS_REG_A1], mips->r[MIPS_REG_A2], mips->r[MIPS_REG_A3], mips->pc);
+#endif
+		}
+	}
 
 	if (info->func) {
 		if (op == g_idleOp)

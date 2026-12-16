@@ -109,7 +109,7 @@ void FPL::DoState(PointerWrap &p) {
 			p.SetError(p.ERROR_FAILURE);
 			return;
 		}
-		blocks = new bool[nf.numBlocks];
+		blocks = new bool[(u32)nf.numBlocks];
 	}
 	DoArray(p, blocks, nf.numBlocks);
 	Do(p, address);

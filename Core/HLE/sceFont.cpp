@@ -1204,7 +1204,9 @@ static u32 sceFontOpen(u32 libHandle, u32 index, u32 mode, u32 errorCodePtr) {
 	}
 
 	FontOpenMode openMode = mode != 1 ? FONT_OPEN_INTERNAL_STINGY : FONT_OPEN_INTERNAL_FULL;
-	LoadedFont *font = fontLib->OpenFont(internalFonts[index], openMode, *errorCode);
+	int openErr = *errorCode;
+	LoadedFont *font = fontLib->OpenFont(internalFonts[index], openMode, openErr);
+	*errorCode = openErr;
 	if (font) {
 		*errorCode = 0;
 		// Delay only on the first open.
@@ -1245,7 +1247,9 @@ static u32 sceFontOpenUserMemory(u32 libHandle, u32 memoryFontPtr, u32 memoryFon
 		--memoryFontLength;
 	}
 	Font *f = new Font(fontData, memoryFontLength);
-	LoadedFont *font = fontLib->OpenFont(f, FONT_OPEN_USERBUFFER, *errorCode);
+	int openErr = *errorCode;
+	LoadedFont *font = fontLib->OpenFont(f, FONT_OPEN_USERBUFFER, openErr);
+	*errorCode = openErr;
 	if (font) {
 		*errorCode = 0;
 		return hleLogDebug(Log::sceFont, font->Handle());
@@ -1285,7 +1289,9 @@ static u32 sceFontOpenUserFile(u32 libHandle, const char *fileName, u32 mode, u3
 
 	Font *f = new Font(buffer);
 	FontOpenMode openMode = mode == 0 ? FONT_OPEN_USERFILE_HANDLERS : FONT_OPEN_USERFILE_FULL;
-	LoadedFont *font = fontLib->OpenFont(f, openMode, *errorCode);
+	int openErr = *errorCode;
+	LoadedFont *font = fontLib->OpenFont(f, openMode, openErr);
+	*errorCode = openErr;
 	if (font) {
 		*errorCode = 0;
 		return hleLogInfo(Log::sceFont, font->Handle());

@@ -446,7 +446,7 @@ void VertexDecoder::Step_TcU16MorphToFloat(const VertexDecoder *dec, const u8 *p
 
 	for (int n = 0; n < morphcount; n++) {
 		const float w = gstate_c.morphWeights[n];
-		const u16 *uvdata = (const u16 *)(b_uvdata);
+		const u16_le *uvdata = (const u16_le *)(b_uvdata);
 		uv[0] += (float)uvdata[0] * w;
 		uv[1] += (float)uvdata[1] * w;
 		b_uvdata += onesize;
@@ -805,7 +805,14 @@ void VertexDecoder::Step_NormalFloatMorph(const VertexDecoder *dec, const u8 *pt
 	const int onesize = dec->onesize_;
 	for (int n = 0; n < morphcount; n++) {
 		Vec4F32 w = Vec4F32::Splat(weights[n]);
+#ifdef COMMON_BIG_ENDIAN
+		// Guest memory is little-endian; a raw float load would swap every component.
+		const float_le *fv = (const float_le *)bv;
+		const float f[4] = { fv[0], fv[1], fv[2], fv[3] };
+		sum += Vec4F32::Load(f) * w;
+#else
 		sum += Vec4F32::Load((float *)bv) * w;
+#endif
 		bv += onesize;
 	}
 	float *normal = (float *)(decoded + dec->decFmt.nrmoff);

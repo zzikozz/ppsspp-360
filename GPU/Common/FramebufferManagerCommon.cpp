@@ -1388,6 +1388,15 @@ void FramebufferManagerCommon::DrawPixels(VirtualFramebuffer *vfb, int dstX, int
 	}
 
 	Draw::Texture *pixelsTex = MakePixelTexture(srcPixels, srcPixelFormat, srcStride, width, height);
+	// TEMP-DIAG (v4x menu investigation): remove after.
+	{
+		static int dpLogCount = 0;
+		if (gpuStats.totals.numFlips >= 700 && dpLogCount < 300 && (width != 480 || height != 272 || dstX != 0 || dstY != 0)) {
+			dpLogCount++;
+			NOTICE_LOG(Log::G3D, "V4XDP flips=%d tag=%s dst=%d,%d %dx%d stride=%d fmt=%d tex=%p",
+				(int)gpuStats.totals.numFlips, tag, dstX, dstY, width, height, srcStride, (int)srcPixelFormat, (void *)pixelsTex);
+		}
+	}
 	if (pixelsTex) {
 		draw_->BindTextures(0, 1, &pixelsTex, Draw::TextureBindFlags::VULKAN_BIND_ARRAY);
 
@@ -1609,8 +1618,8 @@ Draw::Texture *FramebufferManagerCommon::MakePixelTexture(const u8 *srcPixels, G
 	// Could share code with the texture cache perhaps.
 	auto generateTexture = [&](uint8_t *data, const uint8_t *initData, uint32_t w, uint32_t h, uint32_t d, uint32_t byteStride, uint32_t sliceByteStride) {
 		for (int y = 0; y < height; y++) {
-			const u16_le *src16 = (const u16_le *)srcPixels + srcStride * y;
-			const u32_le *src32 = (const u32_le *)srcPixels + srcStride * y;
+			const u16 *src16 = (const u16 *)srcPixels + srcStride * y;
+			const u32 *src32 = (const u32 *)srcPixels + srcStride * y;
 			u32 *dst = (u32 *)(data + byteStride * y);
 			u16 *dst16 = (u16 *)(data + byteStride * y);
 			u8 *dst8 = (u8 *)(data + byteStride * y);
@@ -1848,6 +1857,9 @@ VirtualFramebuffer *FramebufferManagerCommon::FindDisplayVFB(u32 fbaddr, u32 *of
 
 void FramebufferManagerCommon::PrepareCopyDisplayToOutput(const DisplayLayoutConfig &config, bool reallyDirty) {
 	DownloadFramebufferOnSwitch(currentRenderVfb_);
+#if PPSSPP_TEMP_DIAG
+	{ static int diagCount2 = 0; if ((diagCount2++ % 300) == 0) NOTICE_LOG(Log::FrameBuf, "TEMP-DIAG2 prepare displayPtr=%08x dirty=%d", displayFramebufPtr_, (int)reallyDirty); }  // TEMP-DIAG
+#endif
 
 	if (displayFramebufPtr_ == 0) {
 		if (GetUIState() != UISTATE_PAUSEMENU) {
@@ -1869,6 +1881,9 @@ void FramebufferManagerCommon::PrepareCopyDisplayToOutput(const DisplayLayoutCon
 	prevDisplayFramebufPtr_ = fbaddr;
 
 	VirtualFramebuffer *vfb = FindDisplayVFB(fbaddr, &offsetX, &offsetY);
+#if PPSSPP_TEMP_DIAG
+	{ static int diagCount = 0; if ((diagCount++ % 300) == 0) NOTICE_LOG(Log::FrameBuf, "TEMP-DIAG present fbaddr=%08x vfb=%p buffered=%d", fbaddr, (void *)vfb, (int)useBufferedRendering_); }  // TEMP-DIAG
+#endif
 
 	if (!vfb) {
 		if (IsValidDisplayRange(fbaddr, displayStride_, displayFormat_)) {
@@ -3136,6 +3151,16 @@ void FramebufferManagerCommon::NotifyBlockTransferAfter(u32 dstBasePtr, int dstS
 
 		if (dstBuffer && !srcBuffer) {
 			WARN_LOG_ONCE(btu, Log::G3D, "Block transfer upload %08x -> %08x (%dx%d %d,%d bpp=%d)", srcBasePtr, dstBasePtr, width, height, dstX, dstY, bpp);
+			// TEMP-DIAG (v4x menu investigation): remove after.
+			{
+				static int btLogCount = 0;
+				if (gpuStats.totals.numFlips >= 700 && btLogCount < 300 && (width != 480 || height != 272 || dstX != 0 || dstY != 0)) {
+					btLogCount++;
+					NOTICE_LOG(Log::G3D, "V4XBT flips=%d src=%08x dst=%08x %dx%d bpp=%d dstXY=%d,%d dstBuf=%dx%d fmt=%d",
+						(int)gpuStats.totals.numFlips, srcBasePtr, dstBasePtr, width, height, bpp, dstX, dstY,
+						dstRect.vfb->bufferWidth, dstRect.vfb->bufferHeight, (int)dstRect.vfb->fb_format);
+				}
+			}
 			FlushBeforeCopy();
 			const u32 srcStart = srcBasePtr + (srcX + srcY * srcStride) * bpp;
 			const u8 *srcBase = Memory::GetPointerUnchecked(srcStart);

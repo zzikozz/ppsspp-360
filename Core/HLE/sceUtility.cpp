@@ -758,7 +758,7 @@ void UtilityDialogInitialize(UtilityDialogType type, int delayUs, int accessPrio
 	};
 
 	CleanupDialogThreads(true);
-	accessThread = new HLEHelperThread("ScePafJob", insts, (uint32_t)ARRAY_SIZE(insts), accessPriority, 0x200);
+	accessThread = new HLEHelperThread("ScePafJob", (const u32*)insts, (uint32_t)ARRAY_SIZE(insts), accessPriority, 0x200);
 	accessThread->Start(partDelay, 0);
 	accessThreadFinished = false;
 	accessThreadState = "initializing";
@@ -810,7 +810,7 @@ void UtilityDialogShutdown(UtilityDialogType type, int delayUs, int accessPriori
 	// Starting the thread reschedules normally, so a caller with worse priority than every phase
 	// only runs again once the status is NONE.
 	CleanupDialogThreads(true);
-	accessThread = new HLEHelperThread("ScePafJob", insts, (uint32_t)ARRAY_SIZE(insts), accessPriority, 0x200);
+	accessThread = new HLEHelperThread("ScePafJob", (const u32*)insts, (uint32_t)ARRAY_SIZE(insts), accessPriority, 0x200);
 	accessThread->Start(partDelay, 0);
 	accessThreadFinished = false;
 	accessThreadState = "shutting down";

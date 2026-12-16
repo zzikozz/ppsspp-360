@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // This file is included by C, C++ and ASM files
 // So do not output any token!
@@ -32,7 +32,7 @@
     #endif
 #endif
 
-#if defined(__arm__)
+#if defined(__arm__) || defined(_M_ARM)
     #define PPSSPP_ARCH_ARM 1
     #define PPSSPP_ARCH_32BIT 1
 
@@ -47,6 +47,11 @@
     #endif
 
     #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        #define PPSSPP_ARCH_ARM_NEON 1
+    #endif
+
+    #if defined(_M_ARM)
+        #define PPSSPP_ARCH_ARMV7 1
         #define PPSSPP_ARCH_ARM_NEON 1
     #endif
 #endif
@@ -76,17 +81,33 @@
     //https://github.com/gcc-mirror/gcc/blob/master/gcc/config/loongarch/loongarch-c.cc
     #define PPSSPP_ARCH_LOONGARCH64 1
     #define PPSSPP_ARCH_64BIT 1
+    #define PPSSPP_ARCH_LOONGARCH64_LSX 1
+#endif
 
-    #if defined(__loongarch_asx)
-        #define PPSSPP_ARCH_LOONGARCH64_LASX 1
+#if defined(__powerpc__) || defined(__powerpc64__) || defined(__PPC__) || defined(_M_PPC)
+    #define PPSSPP_ARCH_PPC 1
+    #if defined(__powerpc64__) || defined(_ARCH_PPC64)
+        #define PPSSPP_ARCH_64BIT 1
+    #else
+        #define PPSSPP_ARCH_32BIT 1
     #endif
-
-    #if defined(__loongarch_asx) || defined(__loongarch_sx)
-        #define PPSSPP_ARCH_LOONGARCH64_LSX  1
+    #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ || defined(__BIG_ENDIAN__)
+        #define PPSSPP_BIG_ENDIAN 1
     #endif
 #endif
+
+// TEMP-DIAG instrumentation (logs/probes/dumps): only in PPSSPP_X360_DIAG builds.
+#ifndef PPSSPP_TEMP_DIAG
+#define PPSSPP_TEMP_DIAG 0
+#endif
+
 // PLATFORM defines
-#if defined(_WIN32)
+#if defined(_XBOX) && !defined(_XBOXONE)
+    #define PPSSPP_PLATFORM_XBOX360 1
+    #define PPSSPP_ARCH_PPC 1
+    #define PPSSPP_ARCH_32BIT 1
+    #define PPSSPP_BIG_ENDIAN 1
+#elif defined(_WIN32)
     // Covers both 32 and 64bit Windows
     #define PPSSPP_PLATFORM_WINDOWS 1
 	// UWP trickery
@@ -126,8 +147,11 @@
     #define PPSSPP_PLATFORM_OPENBSD 1
 #endif
 
-// Windows ARM/ARM64, Windows UWP (all) and the iOS app don't do GL at all. The iOS libretro core still does.
-#if PPSSPP_PLATFORM(WINDOWS)
+#if PPSSPP_PLATFORM(XBOX360)
+// Xbox 360 uses Vulkan4Xenon (Vulkan subset) over xsdk.
+#define PPSSPP_API_VULKAN4XENON 1
+#elif PPSSPP_PLATFORM(WINDOWS)
+// Windows ARM/ARM64 and UWP don't do GL. Desktop Windows does.
 #if PPSSPP_ARCH(ARM64) || PPSSPP_ARCH(ARM) || PPSSPP_PLATFORM(UWP)
 // No GL
 #else

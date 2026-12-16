@@ -60,8 +60,8 @@ void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 	}
 	STW(R30, R1, SAVE_R30_OFF);
 	STW(R31, R1, SAVE_R31_OFF);
-	LI32(CTXREG, (u32)(uintptr_t)mipsState);
-	LI32(JITBASEREG, (u32)(uintptr_t)GetBasePtr());
+	LI32Z(CTXREG, (u32)(uintptr_t)mipsState);
+	LI32Z(JITBASEREG, (u32)(uintptr_t)GetBasePtr());
 
 	// Read current pc; fall into outerLoopPCInSCRATCH1_.
 	LWZ(SCRATCH1, CTXREG, (s32)offsetof(MIPSState, pc));
@@ -76,7 +76,7 @@ void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 
 	// dispatcherCheckCoreState_
 	dispatcherCheckCoreState_ = GetCodePtr();
-	LI32(SCRATCH1, (u32)(uintptr_t)&coreState);
+	LI32Z(SCRATCH1, (u32)(uintptr_t)&coreState);
 	LWZ(SCRATCH1, SCRATCH1, 0);
 	CMPWI(SCRATCH1, (s32)CORE_RUNNING_CPU);
 	FixupBranch badCoreState = BNE();
@@ -107,7 +107,7 @@ void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 	LWZ(SCRATCH1, CTXREG, (s32)offsetof(MIPSState, pc));
 	LI32(SCRATCH2, (u32)Memory::BLOCK_SHADOW_ENTRY_MASK);
 	AND(SCRATCH1, SCRATCH1, SCRATCH2);
-	LI32(SCRATCH2, (u32)(uintptr_t)mipsState->space->blockShadow);
+	LI32Z(SCRATCH2, (u32)(uintptr_t)mipsState->space->blockShadow);
 	ADD(SCRATCH1, SCRATCH1, SCRATCH2);
 
 	// hooks_.dispatchFetch
@@ -132,7 +132,7 @@ void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 
 	// bail: downcount negative. Re-check coreState; if still running, advance; else quit.
 	SetJumpTarget(bail);
-	LI32(SCRATCH1, (u32)(uintptr_t)&coreState);
+	LI32Z(SCRATCH1, (u32)(uintptr_t)&coreState);
 	LWZ(SCRATCH1, SCRATCH1, 0);
 	CMPWI(SCRATCH1, (s32)CORE_RUNNING_CPU);
 	{
@@ -153,7 +153,7 @@ void PPCJitBackend::GenerateFixedCode(MIPSState *mipsState) {
 
 	// hooks_.crashHandler
 	hooks_.crashHandler = GetCodePtr();
-	LI32(SCRATCH1, (u32)(uintptr_t)&coreState);
+	LI32Z(SCRATCH1, (u32)(uintptr_t)&coreState);
 	LI32(SCRATCH2, (s32)CORE_RUNTIME_ERROR);
 	STW(SCRATCH2, SCRATCH1, 0);
 	{

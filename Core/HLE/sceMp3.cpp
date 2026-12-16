@@ -73,6 +73,7 @@
 #include "Core/HLE/sceKernelMemory.h"
 #include "Core/HLE/sceMp3.h"
 #include "Core/HW/SimpleAudioDec.h"
+#include "Core/Util/AudioFormat.h"
 #include "Core/MemMap.h"
 #include "Core/Reporting.h"
 #include "Common/Serialize/SerializeFuncs.h"
@@ -784,6 +785,8 @@ static u32 sceMp3LowLevelDecode(u32 mp3, u32 sourceAddr, u32 sourceBytesConsumed
 		}
 		memcpy(outbuf, aside, outBytes);
 	}
+	// Decoded samples are native s16; guest memory holds little-endian s16.
+	SwapGuestS16InPlace((u8 *)outbuf, (size_t)outSamples * 2);
 	NotifyMemInfo(MemBlockFlags::WRITE, samplesAddr, outBytes, "Mp3LowLevelDecode");
 	
 	Memory::WriteOrException_U32(inbytesConsumed, sourceBytesConsumedAddr);

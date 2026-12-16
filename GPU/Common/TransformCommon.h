@@ -166,6 +166,10 @@ struct SimpleVertex {
 	};
 	Vec3Packedf nrm;
 	Vec3Packedf pos;
+	// On big-endian, color_32 is a non-trivial swap type, which deletes the implicit
+	// default ctor; provide one that default-constructs the union (matches the trivial
+	// uninitialized behavior on little-endian).
+	SimpleVertex() {}
 };
 
 // The GE converts the fog factor to 8 bits per vertex, min(floor(256 * f), 255), and interpolates that

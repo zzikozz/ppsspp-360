@@ -1487,9 +1487,9 @@ static void parsePrxLibInfo(const u8* ptr, u32 headerSize) {
 }
 
 inline u32 Read32(const u8 *ptr) {
-	u32 value;
+	u32_le value;
 	memcpy(&value, ptr, 4);
-	return value;
+	return (u32)value;
 }
 
 enum : u32 {
@@ -1904,6 +1904,20 @@ static PSPModule *__KernelLoadELFFromPtr(const u8 *ptr, size_t elfSize, u32 load
 		}
 	}
 	*magic = Read32(ptr);
+	// A ~PSP can be either a PRX or a PBP (EBOOT.BIN). A PBP has a subfile offset
+	// table at 0x08 (first entry = PARAM.SFO, a small offset); a PRX has comp_attribute
+	// (0/1) there. If it's a PBP, extract the ELF (subfile 6) and load that.
+	if (*magic == PSP_MAGIC) {
+		const u32 off0 = Read32(ptr + 0x08);
+		const u32 elfOff = Read32(ptr + 0x08 + 6 * 4);
+		const u32 elfEndRaw = Read32(ptr + 0x08 + 7 * 4);
+		if (off0 >= 4 && off0 < 0x10000 && elfOff > off0 && elfOff < elfSize) {
+			const u32 elfEnd = (elfEndRaw > elfOff && elfEndRaw <= elfSize) ? elfEndRaw : elfSize;
+			ptr += elfOff;
+			elfSize = elfEnd - elfOff;
+			*magic = Read32(ptr);
+		}
+	}
 	if (*magic == PSP_MAGIC && elfSize > sizeof(PSP_Header)) { // "~PSP"
 		DEBUG_LOG(Log::sceModule, "Decrypting ~PSP file");
 		head = (const PSP_Header *)ptr;
@@ -1975,6 +1989,7 @@ static PSPModule *__KernelLoadELFFromPtr(const u8 *ptr, size_t elfSize, u32 load
 		// Don't accept ELFs over 24MB, ones bigger than the buffer we allocated for them - nor ones
 		// with negative size, of course.
 		if (decryptedSize < 0 || decryptedSize > 24 * 1024 * 1024 || decryptedSize > (int)maxElfSize) {
+			ERROR_LOG(Log::sceModule, "decrypt failed: psp_size=%08x Read32(in)=%08x tag=%08x decrypt_mode=%08x Read32(in+0x150)=%08x elfSize=%08x", head->psp_size, Read32(in), Read32(in + 0xD0), Read32(in + 0x7C), Read32(in + 0x150), (u32)elfSize);
 			if (decryptedSize < 0 && pspLooksSignChecked(in)) {
 				// Not corrupt - flashed on a real PSP (CFW installers do this too), and keyed to it.
 				*error_string = fuseId

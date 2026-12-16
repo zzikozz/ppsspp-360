@@ -964,7 +964,7 @@ void __NetApctlCallbacks()
 			args.data[4] = it->second.argument;
 			AfterApctlMipsCall* after = (AfterApctlMipsCall*)__KernelCreateAction(actionAfterApctlMipsCall);
 			after->SetData(it->first, oldState, newState, event, error, it->second.argument);
-			hleEnqueueCall(it->second.entryPoint, 5, args.data, after);
+			hleEnqueueCall(it->second.entryPoint, 5, (const u32*)args.data, after);
 		}
 		// Similar to Adhocctl, new State might need to be set after delayed, right before executing the mipscall (ie. simulated beforeAction)
 		ScheduleApctlState(event, newState, delayus, "apctl callback state");

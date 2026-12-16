@@ -85,8 +85,8 @@ void __UpdateMatchingHandler(const MatchingArgs &ArgsPtr) {
 void notifyMatchingHandler(SceNetAdhocMatchingContext * context, ThreadMessage * msg, void * opt, u32_le &bufAddr, u32_le &bufLen, u32_le * args) {
 	// Don't share buffer address space with other mipscall in the queue since mipscalls aren't immediately executed
 	MatchingArgs argsNew = { 0 };
-	u32_le dataBufLen = msg->optlen + 8; //max(bufLen, msg->optlen + 8);
-	u32_le dataBufAddr = userMemory.Alloc(dataBufLen); // We will free this memory after returning from mipscall. FIXME: Are these buffers supposed to be taken/pre-allocated from the memory pool during sceNetAdhocMatchingInit?
+	u32 dataBufLen = (u32)(msg->optlen + 8); //max(bufLen, msg->optlen + 8);
+	u32 dataBufAddr = (u32)userMemory.Alloc(dataBufLen); // We will free this memory after returning from mipscall. FIXME: Are these buffers supposed to be taken/pre-allocated from the memory pool during sceNetAdhocMatchingInit?
 	uint8_t *dataPtr = Memory::GetPointerWriteRangeOrException(dataBufAddr, dataBufLen);
 	if (dataPtr) {
 		memcpy(dataPtr, &msg->mac, sizeof(msg->mac));
@@ -452,7 +452,7 @@ void sendBulkDataPacket(SceNetAdhocMatchingContext * context, SceNetEtherAddr * 
 	// A peer that has left the group can't acknowledge, so DATA_TIMEOUT comes once the retransmissions
 	// have run out (pspautotests net/adhoc/pair/vanish).
 	if (peerLeftAt(mac) != 0) {
-		peer->dataTimeoutAt = CoreTiming::GetGlobalTimeUsScaled() + (u64)context->resend_int * (u64)std::max(1, context->resendcounter);
+		peer->dataTimeoutAt = CoreTiming::GetGlobalTimeUsScaled() + (u64)context->resend_int * (u64)std::max(1, (int)context->resendcounter);
 		return;
 	}
 	spawnLocalEvent(context, PSP_ADHOC_MATCHING_EVENT_DATA_ACK, mac, 0, NULL);
@@ -1186,8 +1186,8 @@ void actOnByePacket(SceNetAdhocMatchingContext * context, SceNetEtherAddr * send
 
 // Hands the context's queued events to the game's handler, through __NetMatchingCallbacks.
 static void matchingDeliverEvents(SceNetAdhocMatchingContext *context) {
-	u32 bufLen = context->rxbuflen;
-	u32 bufAddr = 0;
+	u32_le bufLen = (u32)context->rxbuflen;
+	u32_le bufAddr = 0;
 	u32_le *args = context->handlerArgs;
 
 	std::lock_guard<std::recursive_mutex> guard(*context->eventlock);
@@ -1283,7 +1283,7 @@ static void matchingHandleInput(SceNetAdhocMatchingContext *context) {
 			now = CoreTiming::GetGlobalTimeUsScaled();
 			s64 delta = now - peer->last_recv;
 			DEBUG_LOG(Log::sceNet, "Timestamp LastRecv Delta: %lld (%llu - %llu) from %s", delta, now, peer->last_recv, mac2str(&sendermac).c_str());
-			if (peer->last_recv != 0) peer->last_recv = std::max(peer->last_recv, now - defaultLastRecvDelta);
+			if (peer->last_recv != 0) peer->last_recv = std::max((u64)peer->last_recv, (u64)(now - defaultLastRecvDelta));
 		} else {
 			WARN_LOG(Log::sceNet, "InputLoop[%d]: Unknown Peer[%s:%u] (Recved=%i, Length=%i)", context->id, mac2str(&sendermac).c_str(), senderport, recvresult, rxbuflen);
 		}
@@ -2254,7 +2254,7 @@ static int sceNetAdhocMatchingGetMembers(int matchingId, u32 sizeAddr, u32 buf) 
 						// Faking lastping
 						auto friendpeer = findFriend(&p2p->mac);
 						if (p2p->lastping != 0 && friendpeer != NULL && friendpeer->last_recv != 0)
-							p2p->lastping = std::max(p2p->lastping, CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta);
+							p2p->lastping = std::max((u64)p2p->lastping, (u64)(CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta));
 						else
 							p2p->lastping = 0;
 
@@ -2273,7 +2273,7 @@ static int sceNetAdhocMatchingGetMembers(int matchingId, u32 sizeAddr, u32 buf) 
 						// Faking lastping
 						auto friendpeer = findFriend(&parentpeer->mac);
 						if (parentpeer->lastping != 0 && friendpeer != NULL && friendpeer->last_recv != 0)
-							parentpeer->lastping = std::max(parentpeer->lastping, CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta);
+							parentpeer->lastping = std::max((u64)parentpeer->lastping, (u64)(CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta));
 						else
 							parentpeer->lastping = 0;
 
@@ -2294,7 +2294,7 @@ static int sceNetAdhocMatchingGetMembers(int matchingId, u32 sizeAddr, u32 buf) 
 							// Faking lastping
 							auto friendpeer = findFriend(&peer->mac);
 							if (peer->lastping != 0 && friendpeer != NULL && friendpeer->last_recv != 0)
-								peer->lastping = std::max(peer->lastping, CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta);
+								peer->lastping = std::max((u64)peer->lastping, (u64)(CoreTiming::GetGlobalTimeUsScaled() - defaultLastRecvDelta));
 							else
 								peer->lastping = 0;
 
@@ -2565,7 +2565,7 @@ void __NetMatchingCallbacks() { //(int matchingId)
 			}
 			AfterMatchingMipsCall* after = (AfterMatchingMipsCall*)__KernelCreateAction(actionAfterMatchingMipsCall);
 			after->SetData(args[0], args[1], args[2]);
-			hleEnqueueCall(args[5], 5, args, after);
+			hleEnqueueCall(args[5], 5, (const u32*)args, after);
 			matchingEvents.pop_front();
 		}
 		else {

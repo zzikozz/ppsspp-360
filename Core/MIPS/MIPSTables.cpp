@@ -36,6 +36,7 @@
 #include "Core/CoreTiming.h"
 #include "Core/Reporting.h"
 #include "Core/Debugger/Breakpoints.h"
+#include "Common/Log/LogManager.h"  // TEMP-DIAG thread name
 
 #include "JitCommon/JitCommon.h"
 
@@ -1270,6 +1271,59 @@ static void RunUntilDowncountZeroFast(MIPSState *mips) {
 		IRBlockState block;
 		while (true) {
 			const u32 pc = mips->pc;
+			// TEMP-DIAG: trace block starts executed by main in the post-wake range.
+			{
+				static u32 lastPc = 0xFFFFFFFF;
+				static int traceCount = 0;
+				static bool traceEnabled = false;
+				if (pc == 0x088dd308)
+					traceEnabled = true;
+				if (traceEnabled && pc != lastPc + 4 && pc >= 0x088dd300 && pc < 0x08997000 && hleCurrentThreadName && !strcmp(hleCurrentThreadName, "main") && traceCount < 20000) {
+#if PPSSPP_TEMP_DIAG
+					NOTICE_LOG(Log::CPU, "TEMP-DIAG exec #%d %08x", ++traceCount, pc);
+#endif
+				}
+				if (traceEnabled && (pc == 0x08933a78 || pc == 0x08939b08 || pc == 0x0893401c || pc == 0x08935808) && hleCurrentThreadName && !strcmp(hleCurrentThreadName, "main")) {
+					static int nsp = 0;
+					auto dw = [](u32 p) -> u32 { return (p >= 0x04000000 && p < 0x0c000000) ? Memory::ReadUnchecked_U32(p) : 0x11111111u; };
+					++nsp;
+					static int printed = 0;
+#if PPSSPP_TEMP_DIAG
+					if ((nsp > 31 && (nsp % 500) != 0) || ++printed > 500) {
+					} else
+						NOTICE_LOG(Log::CPU, "TEMP-DIAG spin #%d pc=%08x a0=%08x a1=%08x a2=%08x a3=%08x s0=%08x s1=%08x s2=%08x s3=%08x s4=%08x s5=%08x s6=%08x s7=%08x t0=%08x t1=%08x t2=%08x t3=%08x t4=%08x t5=%08x t6=%08x t7=%08x t8=%08x t9=%08x sp=%08x ra=%08x *a0=%08x *s0=%08x *s1=%08x *s2=%08x *s3=%08x *s4=%08x [sp10]=%08x [sp20]=%08x [sp28]=%08x *t4=%08x", nsp, pc, mips->r[4], mips->r[5], mips->r[6], mips->r[7], mips->r[16], mips->r[17], mips->r[18], mips->r[19], mips->r[20], mips->r[21], mips->r[22], mips->r[23], mips->r[8], mips->r[9], mips->r[10], mips->r[11], mips->r[12], mips->r[13], mips->r[14], mips->r[15], mips->r[24], mips->r[25], mips->r[29], mips->r[31], dw(mips->r[4]), dw(mips->r[16]), dw(mips->r[17]), dw(mips->r[18]), dw(mips->r[19]), dw(mips->r[20]), dw(mips->r[29] + 0x10), dw(mips->r[29] + 0x20), dw(mips->r[29] + 0x28), dw(mips->r[12]));
+#endif
+				}
+				if (traceEnabled && pc == 0x0893d514 && hleCurrentThreadName && !strcmp(hleCurrentThreadName, "main")) {
+					static int nd5 = 0;
+#if PPSSPP_TEMP_DIAG
+					if (++nd5 <= 30)
+						NOTICE_LOG(Log::CPU, "TEMP-DIAG d514 #%d a0=%08x a1=%08x a2=%08x a3=%08x s0=%08x s1=%08x s2=%08x s3=%08x s4=%08x s5=%08x s6=%08x s7=%08x t0=%08x t1=%08x t2=%08x t3=%08x t4=%08x t5=%08x t6=%08x t7=%08x t8=%08x t9=%08x sp=%08x ra=%08x", nd5, mips->r[4], mips->r[5], mips->r[6], mips->r[7], mips->r[16], mips->r[17], mips->r[18], mips->r[19], mips->r[20], mips->r[21], mips->r[22], mips->r[23], mips->r[8], mips->r[9], mips->r[10], mips->r[11], mips->r[12], mips->r[13], mips->r[14], mips->r[15], mips->r[24], mips->r[25], mips->r[29], mips->r[31]);
+#endif
+				}
+				if (traceEnabled && pc == 0x08993628 && hleCurrentThreadName && !strcmp(hleCurrentThreadName, "main")) {
+					static int n28 = 0;
+#if PPSSPP_TEMP_DIAG
+					if (++n28 <= 10)
+						NOTICE_LOG(Log::CPU, "TEMP-DIAG 3628 #%d a0=%08x a1=%08x a2=%08x a3=%08x s0=%08x s1=%08x s2=%08x s3=%08x s4=%08x s5=%08x s6=%08x s7=%08x sp=%08x ra=%08x lo=%08x hi=%08x", n28, mips->r[4], mips->r[5], mips->r[6], mips->r[7], mips->r[16], mips->r[17], mips->r[18], mips->r[19], mips->r[20], mips->r[21], mips->r[22], mips->r[23], mips->r[29], mips->r[31], mips->lo, mips->hi);
+#endif
+				}
+				if (traceEnabled && pc == 0x08910a6c && hleCurrentThreadName && !strcmp(hleCurrentThreadName, "main")) {
+					static int na6 = 0;
+#if PPSSPP_TEMP_DIAG
+					if (++na6 <= 20)
+						NOTICE_LOG(Log::CPU, "TEMP-DIAG a6c #%d a0=%08x a1=%08x s1=%08x ra=%08x global50=%08x", na6, mips->r[4], mips->r[5], mips->r[17], mips->r[31], Memory::ReadUnchecked_U32(0x089f7a50));
+#endif
+				}
+				if (pc == 0x0891069c && hleCurrentThreadName && !strcmp(hleCurrentThreadName, "main")) {
+					static int n69 = 0;
+#if PPSSPP_TEMP_DIAG
+					if (++n69 <= 20)
+						NOTICE_LOG(Log::CPU, "TEMP-DIAG 69c #%d a0=%08x s1=%08x a1=%08x global50=%08x global54=%08x", n69, mips->r[4], mips->r[17], mips->r[5], Memory::ReadUnchecked_U32(0x089f7a50), Memory::ReadUnchecked_U32(0x089f7a54));
+#endif
+				}
+				lastPc = pc;
+			}
 			if (!mips->space->IsValid4AlignedAddress(pc)) {
 				Core_ExecException(pc, pc, ExecExceptionType::JUMP);
 				return;

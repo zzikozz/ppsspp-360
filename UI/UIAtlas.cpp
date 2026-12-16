@@ -536,6 +536,33 @@ static bool GenerateUIAtlasImage(Atlas *atlas, float dpiScale, Image *dest, int 
 		WARN_LOG(Log::G3D, "Writing debug image ui_atlas_gen.png");
 		dest->SavePNG("../ui_atlas_gen.png");
 	}
+	// TEMP-DIAG (Xbox360 BE bring-up): dump generated atlas + nonzero count.
+	{
+		int nonzero = 0;
+		const uint8_t *db = (const uint8_t *)dest->data();
+		const size_t dn = (size_t)dest->width() * (size_t)dest->height() * 4;
+		for (size_t i = 3; i < dn; i += 4) {
+			if (db[i]) nonzero++;
+		}
+#if PPSSPP_TEMP_DIAG
+		WARN_LOG(Log::G3D, "TEMP-DIAG UI atlas gen %dx%d nonzeroAlpha=%d", dest->width(), dest->height(), nonzero);
+#endif
+		dest->SavePNG("game:/ui_atlas_gen.png");
+		if (const AtlasImage *logo = atlas->getImage(ImageID("I_LOGO"))) {
+#if PPSSPP_TEMP_DIAG
+			WARN_LOG(Log::G3D, "TEMP-DIAG I_LOGO uv=(%g,%g,%g,%g) w=%d h=%d", logo->u1, logo->v1, logo->u2, logo->v2, logo->w, logo->h);
+#endif
+		} else {
+#if PPSSPP_TEMP_DIAG
+			WARN_LOG(Log::G3D, "TEMP-DIAG I_LOGO not found");
+#endif
+		}
+		if (const AtlasImage *sw = atlas->getImage(ImageID("I_SOLIDWHITE"))) {
+#if PPSSPP_TEMP_DIAG
+			WARN_LOG(Log::G3D, "TEMP-DIAG I_SOLIDWHITE uv=(%g,%g,%g,%g) w=%d h=%d", sw->u1, sw->v1, sw->u2, sw->v2, sw->w, sw->h);
+#endif
+		}
+	}
 	INFO_LOG(Log::G3D, "UI atlas generated in %.2f ms, size %dx%d with %zu images", svgStart.ElapsedMs(), dest->width(), dest->height(), genAtlasImages.size());
 	return true;
 }
@@ -625,6 +652,23 @@ AtlasData AtlasProvider(Draw::DrawContext *draw, AtlasChoice atlas, float dpiSca
 				WARN_LOG(Log::System, "Failed to load %s", zimName);
 			}
 			delete[] data;
+			// TEMP-DIAG: sample texels at glyph 'A' after premultiply.
+			if (g_cachedFontImage.levels[0] && font_atlas.fonts && font_atlas.fonts[0].numRanges > 0) {
+				const AtlasFont &ft = font_atlas.fonts[0];
+				const AtlasChar *ch = ft.getChar('A');
+				if (ch) {
+					int px = (int)((ch->sx + ch->ex) * 0.5f * (float)g_cachedFontImage.width[0]);
+					int py = (int)((ch->sy + ch->ey) * 0.5f * (float)g_cachedFontImage.height[0]);
+					const uint8_t *p = g_cachedFontImage.levels[0] + ((size_t)py * g_cachedFontImage.width[0] + px) * 4;
+#if PPSSPP_TEMP_DIAG
+					WARN_LOG(Log::G3D, "TEMP-DIAG fontA uv=(%g,%g,%g,%g) px=(%d,%d) texel=(%d,%d,%d,%d) fmt=%d", ch->sx, ch->sy, ch->ex, ch->ey, px, py, p[0], p[1], p[2], p[3], (int)g_cachedFontImage.fmt);
+#endif
+				} else {
+#if PPSSPP_TEMP_DIAG
+					WARN_LOG(Log::G3D, "TEMP-DIAG fontA not found");
+#endif
+				}
+			}
 		}
 		Draw::Texture *fontTexture = nullptr;
 		if (g_cachedFontImage.levels[0]) {

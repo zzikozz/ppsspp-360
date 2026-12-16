@@ -100,7 +100,7 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Android")
 endif()
 
 # We only support Vulkan on Unix, macOS (by MoltenVK), Android and Windows.
-if(ANDROID OR WIN32 OR (UNIX AND NOT ARM_NO_VULKAN))
+if(NOT XBOX360 AND (ANDROID OR WIN32 OR (UNIX AND NOT ARM_NO_VULKAN)))
 	set(VULKAN ON)
 endif()
 
@@ -191,6 +191,10 @@ option(ATLAS_TOOL "Set to OFF to not generate the ATLAS_TOOL target" ${ATLAS_TOO
 option(UNITTEST "Set to ON to generate the unittest target" ${UNITTEST})
 option(SIMULATOR "Set to ON when targeting an x86 simulator of an ARM platform" ${SIMULATOR})
 option(LIBRETRO "Set to ON to generate the libretro target" OFF)
+option(PPSSPP_X360_DIAG "Xbox360: build with TEMP-DIAG logs/probes/dumps and boot.ini autoboot (debug flavor)" OFF)
+if(PPSSPP_X360_DIAG)
+	add_compile_definitions(PPSSPP_TEMP_DIAG=1)
+endif()
 # :: Options
 option(USE_LIBNX "Set to ON to build for Switch(libnx)" OFF)
 option(USE_FFMPEG "Build with FFMPEG support" ON)
@@ -338,6 +342,11 @@ endif()
 if(IOS AND NOT LIBRETRO)
 	set(NO_OPENGL ON)
 endif()
+if(XBOX360)
+	set(NO_OPENGL ON)
+	set(NO_VULKAN ON)
+	set(NO_SDL ON)
+endif()
 
 if(NOT OPENGL_LIBRARIES AND NOT NO_OPENGL)
 	if(POLICY CMP0072)
@@ -357,7 +366,7 @@ set(SDL_LIB_TARGET "")
 set(SDL_TTF_LIB_TARGET "")
 set(FONTCONFIG_LIB_TARGET "")
 
-if(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID)
+if(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID AND NOT XBOX360)
 	find_package(SDL3 QUIET)
 	if(NOT SDL3_FOUND)
 		if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (EXISTS "/usr/bin/apt" OR EXISTS "/usr/bin/apt-get" OR EXISTS "/etc/debian_version"))
@@ -409,6 +418,21 @@ if(APPLE)
 endif()
 
 include_directories("${CMAKE_SOURCE_DIR}")
+
+# Xbox 360: xsdk/newlib lack some POSIX headers (sys/ioctl.h, IPv6 socket bits,
+# fd_set, getnameinfo, ...). Reuse the validated compat shims (include_next
+# extenders over xsdk) for the whole tree, and build the link-time stubs.
+if(XBOX360)
+	include_directories(BEFORE "${CMAKE_SOURCE_DIR}/Common/Compat/xbox360")
+	# Use the malloc-backed MemArena (no mmap/shm_open/4GB base) on Xbox 360.
+	add_compile_definitions(NO_MMAP)
+	add_library(xbox360_compat STATIC
+		Common/Compat/xbox360/xbox360_ioctl_compat.cpp
+		Common/Compat/xbox360/xbox360_socket_compat.cpp
+		Common/Compat/xbox360/xbox360_posix_compat.cpp
+	)
+	target_include_directories(xbox360_compat PUBLIC "${CMAKE_SOURCE_DIR}/Common/Compat/xbox360")
+endif()
 
 if(ANDROID_LEGACY)
 	add_compile_definitions(ANDROID_LEGACY)
@@ -1379,7 +1403,6 @@ if(UNITTEST)
 	add_executable(PPSSPPUnitTest
 		unittest/UnitTest.cpp
 		unittest/UnitTest.h
-		unittest/TestShaderGenerators.cpp
 		unittest/TestArmEmitter.cpp
 		unittest/TestArm64Emitter.cpp
 		unittest/TestArm64Disasm.cpp
@@ -1408,6 +1431,10 @@ if(UNITTEST)
 		unittest/JitHarness.cpp
 		unittest/JitHarness.h
 	)
+	if(NOT XBOX360)
+		# Needs the Vulkan headers, which the Xbox 360 toolchain does not have.
+		target_sources(PPSSPPUnitTest PRIVATE unittest/TestShaderGenerators.cpp)
+	endif()
 	if(APPLE)
 		target_sources(PPSSPPUnitTest PRIVATE
 			Common/Render/Text/draw_text_cocoa.mm
@@ -1441,6 +1468,14 @@ if(UNITTEST)
 		target_link_libraries(PPSSPPUnitTest d2d1 dwrite d3d11)
 	endif()
 	setup_target_project(PPSSPPUnitTest unittest)
+	if(XBOX360)
+		target_sources(PPSSPPUnitTest PRIVATE Xbox360/stubs.cpp)
+		target_link_directories(PPSSPPUnitTest PRIVATE "${CMAKE_SOURCE_DIR}/Xbox360/stublibs")
+		target_link_libraries(PPSSPPUnitTest xbox360_compat)
+		if(DEFINED XSDK_ROOT)
+			xsdk_add_xex(PPSSPPUnitTest NAME "PPSSPPUnitTest" TITLE_ID 0x50505352 VERSION 0.1.0.0)
+		endif()
+	endif()
 	add_test(arm64_emitter PPSSPPUnitTest Arm64Emitter)
 	add_test(arm_emitter PPSSPPUnitTest ArmEmitter)
 	add_test(x64_emitter PPSSPPUnitTest X64Emitter)
@@ -1771,4 +1806,87 @@ if(UNIX AND NOT ANDROID AND NOT APPLE)
 		FILES "${CMAKE_SOURCE_DIR}/assets/mime/ppsspp.xml"
 		DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/mime/packages"
 	)
+endif()
+
+# ============================================================================
+# Xbox 360 frontend (xsdk + vulkan4xenon)
+# ============================================================================
+if(XBOX360)
+	set(Xbox360Source
+		Xbox360/main.cpp
+		Xbox360/audio.cpp
+		Xbox360/Xbox360Vulkan4XenonContext.cpp
+		Xbox360/stubs.cpp
+		Common/GPU/Vulkan4Xenon/thin3d_v4x.cpp
+		Common/GPU/Vulkan4Xenon/thin3d_v4x.h
+	)
+	add_executable(PPSSPPXbox360 ${Xbox360Source})
+	target_include_directories(PPSSPPXbox360 PRIVATE
+		${CMAKE_SOURCE_DIR}
+		${CMAKE_SOURCE_DIR}/Common
+		${CMAKE_SOURCE_DIR}/Core
+		${CMAKE_SOURCE_DIR}/ext/vulkan4xenon/include
+		${CMAKE_SOURCE_DIR}/ext/vulkan4xenon/third_party/vulkan-headers/include
+	)
+	target_compile_definitions(PPSSPPXbox360 PRIVATE
+		PPSSPP_PLATFORM_XBOX360=1
+		_XBOX=1
+		__XSDK__=1
+		# UI/NativeApp.cpp provides System_PostUIMessage, NativeSaveSecret etc.;
+		# stubs.cpp keeps its versions only for targets without the UI.
+		PPSSPP_XBOX360_UI=1
+	)
+	target_link_directories(PPSSPPXbox360 PRIVATE "${CMAKE_SOURCE_DIR}/Xbox360/stublibs")
+	# The UWP-style frontend: Xbox360/main.cpp drives the shared UI library.
+	target_link_libraries(PPSSPPXbox360 PRIVATE Common Core ppsspp_ui xbox360_compat)
+	setup_target_project(PPSSPPXbox360 Xbox360)
+	if(DEFINED XSDK_ROOT)
+		xsdk_add_xex(PPSSPPXbox360 NAME "PPSSPP" TITLE_ID 0x50505350 VERSION 0.1.0.0)
+	endif()
+endif()
+
+# Minimal Xbox 360 bring-up target (no PPSSPP core deps)
+if(XBOX360)
+	add_executable(PPSSPPXbox360Bringup
+		Xbox360/bringup_main.cpp
+		Xbox360/Xbox360Vulkan4XenonContext.cpp
+		Common/GPU/Vulkan4Xenon/thin3d_v4x.cpp
+		Common/GPU/thin3d.cpp
+		Xbox360/v4x_bringup_shaders.c
+	)
+	target_include_directories(PPSSPPXbox360Bringup PRIVATE
+		${CMAKE_SOURCE_DIR}
+		${CMAKE_SOURCE_DIR}/Common
+		${CMAKE_SOURCE_DIR}/ext/vulkan4xenon/include
+		${CMAKE_SOURCE_DIR}/ext/vulkan4xenon/third_party/vulkan-headers/include
+	)
+	target_compile_definitions(PPSSPPXbox360Bringup PRIVATE PPSSPP_PLATFORM_XBOX360=1 _XBOX=1 __XSDK__=1)
+	if(DEFINED XSDK_ROOT)
+		xsdk_add_xex(PPSSPPXbox360Bringup NAME "PPSSPP Bringup" TITLE_ID 0x50505351 VERSION 0.1.0.0)
+	endif()
+endif()
+
+if(XBOX360)
+	# Build vulkan4xenon with its Makefile against xsdk. Run from WSL bash.
+	set(V4X_DIR "${CMAKE_SOURCE_DIR}/ext/vulkan4xenon")
+	set(V4X_LIB "${V4X_DIR}/build/libvulkan4xenon.a")
+	# The old "Debian" WSL distro no longer exists; the toolchain lives in
+	# "Ubuntu". Override with -DXBOX360_WSL_DISTRO=... if it moves again.
+	set(XBOX360_WSL_DISTRO "Ubuntu" CACHE STRING "WSL distro used to build vulkan4xenon")
+	# DEPENDS on the driver sources: without it CMake only re-runs this when
+	# the .a is missing and silently links a stale driver (see findings.md).
+	file(GLOB V4X_SOURCES "${V4X_DIR}/src/*.c" "${V4X_DIR}/src/*.cpp" "${V4X_DIR}/src/*.h")
+	add_custom_command(
+		OUTPUT "${V4X_LIB}"
+		COMMAND wsl.exe -d ${XBOX360_WSL_DISTRO} --exec bash -c "cd /mnt/c/Users/zakar/Desktop/ppsspp-xsdk/ext/vulkan4xenon && make -j4 XSDK=/mnt/c/Users/zakar/Desktop/xsdk TOOLCHAIN=/home/zakar/xsdk-gcc/bin/powerpc-xsdk-elf-"
+		DEPENDS ${V4X_SOURCES}
+		WORKING_DIRECTORY "${V4X_DIR}"
+		COMMENT "Building vulkan4xenon for Xbox 360"
+		VERBATIM
+	)
+	add_custom_target(vulkan4xenon_xbox360 DEPENDS "${V4X_LIB}")
+	add_dependencies(PPSSPPXbox360Bringup vulkan4xenon_xbox360)
+	target_link_libraries(PPSSPPXbox360Bringup PRIVATE "${V4X_LIB}")
+	add_dependencies(PPSSPPXbox360 vulkan4xenon_xbox360)
+	target_link_libraries(PPSSPPXbox360 PRIVATE "${V4X_LIB}")
 endif()

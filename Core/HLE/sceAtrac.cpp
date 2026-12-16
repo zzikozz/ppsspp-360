@@ -38,6 +38,7 @@
 #include "Core/HLE/scePower.h"
 #include "Core/HLE/sceAtrac.h"
 #include "Core/HLE/sceSas.h"
+#include "Core/Util/AudioFormat.h"
 #include "Core/HLE/sceAudiocodec.h"
 #include "Core/HLE/AtracCtx.h"
 #include "Core/HLE/AtracCtx2.h"
@@ -459,6 +460,8 @@ static u32 sceAtracDecodeData(int atracID, u32 outAddr, u32 numSamplesAddr, u32 
 		const int delay = AtracDecodeDelay(atrac);
 		const u32 written = std::min((u32)(atrac->GetOutputChannels() * 2 * numSamplesWritten), (u32)previous.size());
 		if (outPtr && written != 0) {
+			// Decoded samples are native s16; guest memory holds little-endian s16.
+			SwapGuestS16InPlace(outPtr, written / sizeof(s16));
 			AtracPendingOutput pending{ ++g_pendingOutputId, outAddr };
 			pending.data.assign(outPtr, outPtr + written);
 			memcpy(outPtr, previous.data(), previous.size());
@@ -663,7 +666,7 @@ static u32 sceAtracGetSecondBufferInfo(int atracID, u32 fileOffsetAddr, u32 desi
 		return hleLogError(Log::Atrac, SCE_KERNEL_ERROR_ILLEGAL_ADDR, "invalid addresses");
 	}
 
-	int result = atrac->GetSecondBufferInfo(fileOffset, desiredSize);
+	int result = atrac->GetSecondBufferInfo((u32*)Memory::GetPointerUnchecked(fileOffset.ptr), (u32*)Memory::GetPointerUnchecked(desiredSize.ptr));
 	switch (result) {
 	case (int)SCE_ERROR_ATRAC_SECOND_BUFFER_NOT_NEEDED:
 		return hleLogDebug(Log::Atrac, result);
@@ -1209,6 +1212,9 @@ static int sceAtracLowLevelDecode(int atracID, u32 sourceAddr, u32 sourceBytesCo
 	if (g_muteFlag[atracID]) {
 		memset(outp, 0, bytesWritten);
 	}
+
+	// Decoded samples are native s16; guest memory holds little-endian s16.
+	SwapGuestS16InPlace((u8 *)(s16 *)outp, bytesWritten / sizeof(s16));
 
 	NotifyMemInfo(MemBlockFlags::WRITE, samplesAddr, bytesWritten, "AtracLowLevelDecode");
 	return hleDelayResult(hleLogDebug(Log::Atrac, retval), "low level atrac decode data", AtracDecodeDelay(atrac));

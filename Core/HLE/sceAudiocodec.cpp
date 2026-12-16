@@ -30,6 +30,7 @@
 #include "Core/MemMap.h"
 #include "Core/Reporting.h"
 #include "Core/HW/SimpleAudioDec.h"
+#include "Core/Util/AudioFormat.h"
 #include "ext/at3_standalone/at3_decoders.h"
 
 // Following kaien_fr's sample code https://github.com/hrydgard/ppsspp/issues/5620#issuecomment-37086024
@@ -675,6 +676,9 @@ static int sceAudiocodecDecode(u32 ctxPtr, int codec) {
 				outSamples = 0;
 			}
 		}
+
+		// Decoded samples are native s16; guest memory holds little-endian s16.
+		SwapGuestS16InPlace((u8 *)outBuf, (size_t)outSamples * outputChannels);
 
 		ctx->srcBytesRead = inDataConsumed + headerBytes;
 		// In bytes, not samples. sceAudiocodecGetOutputBytes describes the same quantity in bytes

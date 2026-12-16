@@ -68,7 +68,7 @@ bool NpMatching2ProcessEvents() {
 		//if (it->first == handlerID)
 		{
 			DEBUG_LOG(Log::sceNet, "NpMatching2Callback [HandlerID=%i][EventID=%04x][State=%04x][ArgsPtr=%08x]", it->first, event, stat, it->second.argument);
-			hleEnqueueCall(it->second.entryPoint, 7, args.data);
+			hleEnqueueCall(it->second.entryPoint, 7, (const u32*)args.data);
 		}
 	}
 
@@ -79,7 +79,7 @@ bool NpMatching2ProcessEvents() {
 		if (Memory::IsValidAddress(funcAddr)) {
 			const u32 serverId = Memory::IsValid4AlignedAddress(serverIdPtr) ? Memory::ReadUnchecked_U32(serverIdPtr) : 0;
 			DEBUG_LOG(Log::sceNet, "NpMatching2Callback [ServerID=%i][EventID=%04x][State=%04x][FuncAddr=%08x][ArgsPtr=%08x]", serverId, event, stat, funcAddr, Memory::ReadUnchecked_U32(inStructPtr + 4));
-			hleEnqueueCall(funcAddr, 7, args.data);
+			hleEnqueueCall(funcAddr, 7, (const u32*)args.data);
 		}
 	}
 	return true;

@@ -462,7 +462,7 @@ static int sceRtcConvertLocalTimeToUTC(u32 tickLocalPtr,u32 tickUTCPtr)
 #elif !defined(_AIX) && !defined(__sgi) && !defined(__hpux) && !PPSSPP_PLATFORM(SWITCH)
 		time_t timezone = 0;
 		tm *time = localtime(&timezone);
-		srcTick -= time->tm_gmtoff*1000000ULL;
+		srcTick -= time->tm_sec*1000000ULL;
 #endif
 		Memory::WriteUnchecked_U64(srcTick, tickUTCPtr);
 	}
@@ -486,7 +486,7 @@ static int sceRtcConvertUtcToLocalTime(u32 tickUTCPtr, u32 tickLocalPtr)
 #elif !defined(_AIX) && !defined(__sgi) && !defined(__hpux) && !PPSSPP_PLATFORM(SWITCH)
 		time_t timezone = 0;
 		tm *time = localtime(&timezone);
-		srcTick += time->tm_gmtoff*1000000ULL;
+		srcTick += time->tm_sec*1000000ULL;
 #endif
 		Memory::WriteUnchecked_U64(srcTick, tickLocalPtr);
 	} else {
@@ -1080,7 +1080,7 @@ static int sceRtcFormatRFC2822LocalTime(u32 outPtr, u32 srcTickPtr)
 #elif !defined(_AIX) && !defined(__sgi) && !defined(__hpux) && !PPSSPP_PLATFORM(SWITCH)
 		time_t timezone = 0;
 		tm *time = localtime(&timezone);
-		tz_seconds = time->tm_gmtoff;
+		tz_seconds = time->tm_sec;
 #endif
 
 	DEBUG_LOG(Log::sceRtc, "sceRtcFormatRFC2822LocalTime(%08x, %08x)", outPtr, srcTickPtr);
@@ -1117,7 +1117,7 @@ static int sceRtcFormatRFC3339LocalTime(u32 outPtr, u32 srcTickPtr)
 #elif !defined(_AIX) && !defined(__sgi) && !defined(__hpux) && !PPSSPP_PLATFORM(SWITCH)
 		time_t timezone = 0;
 		tm *time = localtime(&timezone);
-		tz_seconds = time->tm_gmtoff;
+		tz_seconds = time->tm_sec;
 #endif
 
 	DEBUG_LOG(Log::sceRtc, "sceRtcFormatRFC3339LocalTime(%08x, %08x)", outPtr, srcTickPtr);

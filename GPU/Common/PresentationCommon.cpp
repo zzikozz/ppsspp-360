@@ -15,6 +15,8 @@
 // Official git repository and contact information can be found at
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
+#include "ppsspp_config.h"
+
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -44,6 +46,18 @@
 #include "GPU/Common/PresentationCommon.h"
 #include "GPU/GPUState.h"
 #include "Common/GPU/ShaderTranslation.h"
+
+#if PPSSPP_PLATFORM(XBOX360)
+static void V4XCopyLog(const char *stage) {
+	static int count = 0;
+	if (count < 120) {
+		INFO_LOG(Log::G3D, "V4X: CopyToOutput #%d: %s", ++count, stage);
+	}
+}
+#define V4X_COPY(stage) V4XCopyLog(stage)
+#else
+#define V4X_COPY(stage) do { } while (0)
+#endif
 
 struct Vertex {
 	float x, y, z;
@@ -593,15 +607,21 @@ void PresentationCommon::CreateDeviceObjects() {
 	// Still hitting this somehow!
 	_dbg_assert_(vdata_ == nullptr);
 
+	INFO_LOG(Log::G3D, "V4X: PresentationCommon: CreateDeviceObjects start");
 	// TODO: Could probably just switch to DrawUP, it's supported well by all backends now.
 	vdata_ = draw_->CreateBuffer(sizeof(Vertex) * 12, BufferUsageFlag::DYNAMIC | BufferUsageFlag::VERTEXDATA);
+	INFO_LOG(Log::G3D, "V4X: PresentationCommon: vdata created");
 
 	samplerNearest_ = draw_->CreateSamplerState({ TextureFilter::NEAREST, TextureFilter::NEAREST, TextureFilter::NEAREST, 0.0f, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE });
 	samplerLinear_ = draw_->CreateSamplerState({ TextureFilter::LINEAR, TextureFilter::LINEAR, TextureFilter::LINEAR, 0.0f, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE, TextureAddressMode::CLAMP_TO_EDGE });
+	INFO_LOG(Log::G3D, "V4X: PresentationCommon: samplers created");
 
 	texColor_ = CreatePipeline({ draw_->GetVshaderPreset(VS_TEXTURE_COLOR_2D), draw_->GetFshaderPreset(FS_TEXTURE_COLOR_2D) }, false, &vsTexColBufDesc);
+	INFO_LOG(Log::G3D, "V4X: PresentationCommon: texColor pipeline created");
 	texColorRBSwizzle_ = CreatePipeline({ draw_->GetVshaderPreset(VS_TEXTURE_COLOR_2D), draw_->GetFshaderPreset(FS_TEXTURE_COLOR_2D_RB_SWIZZLE) }, false, &vsTexColBufDesc);
+	INFO_LOG(Log::G3D, "V4X: PresentationCommon: texColorRBSwizzle pipeline created");
 	texColorBlend_ = CreatePipeline({ draw_->GetVshaderPreset(VS_TEXTURE_COLOR_2D), draw_->GetFshaderPreset(FS_TEXTURE_COLOR_2D) }, false, &vsTexColBufDesc, true);
+	INFO_LOG(Log::G3D, "V4X: PresentationCommon: texColorBlend pipeline created");
 	if (IsVREnabled() && lang_ == GLSL_VULKAN && draw_->GetDeviceCaps().multiViewSupported) {
 		// FS_TEXTURE_COLOR_2D, sampling the layer of the eye being drawn.
 		static const VaryingDef varyings[] = {
@@ -627,6 +647,7 @@ void PresentationCommon::CreateDeviceObjects() {
 		}
 	}
 	overlayVdata_ = draw_->CreateBuffer(sizeof(Vertex) * 4, BufferUsageFlag::DYNAMIC | BufferUsageFlag::VERTEXDATA);
+	INFO_LOG(Log::G3D, "V4X: PresentationCommon: overlay vdata created");
 	// Not resetting restorePostShader_: after a device loss, BeginFrame uses it to bring the post-shader back.
 }
 
@@ -1167,6 +1188,7 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 	}
 	vrPresentationMode_ = -1;
 #endif
+	V4X_COPY("enter");
 	bool useNearest = outputFlags_ & OutputFlags::NEAREST;
 	bool useStereo = gstate_c.Use(GPU_USE_SIMPLE_STEREO_PERSPECTIVE) && stereoPipeline_ != nullptr;  // TODO: Also check that the backend has support for it.
 	const bool vrStereo = UseVRStereoSource();
@@ -1178,6 +1200,7 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 
 	const OutputParams output = GetOutput();
 	draw_->SetScissorRect(0, 0, output.pixelWidth, output.pixelHeight);
+	V4X_COPY("scissor done");
 
 	OverlayLayout overlay;
 	bool drawOverlay = false;
@@ -1185,6 +1208,7 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 		const FRect frame = GetScreenFrame(config.bIgnoreScreenInsets, output);
 		drawOverlay = GetOverlayLayout(config, frame.x, frame.y, frame.w, frame.h, &overlay) && PrepareOverlayTexture(overlay);
 	}
+	V4X_COPY("overlay prepared");
 
 	if (!srcFramebuffer_ && !srcTexture_) {
 		// Bound blank. Keep the overlay up though, so it doesn't flicker during loading and such.
@@ -1192,12 +1216,14 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 			DrawOverlay(overlay, output);
 			draw_->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
 		}
+		V4X_COPY("blank source");
 		presentedThisFrame_ = true;
 		return;
 	}
 
 	if (drawOverlay && overlay.layer == OverlayLayer::Background) {
 		DrawOverlay(overlay, output);
+		V4X_COPY("background overlay done");
 	}
 
 	Draw::Pipeline *pipeline = (outputFlags_ & OutputFlags::RB_SWIZZLE) ? texColorRBSwizzle_ : texColor_;
@@ -1224,7 +1250,9 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 			BindSource(0, false);
 		}
 	}
+	V4X_COPY("source0 bound");
 	BindSource(1, false);
+	V4X_COPY("source1 bound");
 
 	PostShaderUniforms uniforms;
 	if (isFinalAtOutputResolution && previousFramebuffers_.empty()) {
@@ -1238,14 +1266,18 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 	} else {
 		Draw::VsTexColUB ub{};
 		memcpy(ub.WorldViewProj, output.rotMatrix.m, sizeof(float) * 16);
+		ub.tint = 0.0f;
+		ub.saturation = 1.0f;  // VS_TEXTURE_COLOR_2D scales saturation by this; 0 would force grayscale.
 		draw_->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
 	}
+	V4X_COPY("uniforms done");
 
 	draw_->BindVertexBuffer(vdata_, 0);
 
 	Draw::SamplerState *sampler = useNearest ? samplerNearest_ : samplerLinear_;
 	draw_->BindSamplerStates(0, 1, &sampler);
 	draw_->BindSamplerStates(1, 1, &sampler);
+	V4X_COPY("samplers bound");
 
 	auto setViewport = [&](float x, float y, float w, float h) {
 		Draw::Viewport viewport{ x, y, w, h, 0.0f, 1.0f };
@@ -1254,6 +1286,7 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 
 	CardboardSettings cardboardSettings;
 	GetCardboardSettings(config, output, &cardboardSettings);
+	V4X_COPY("cardboard done");
 	if (cardboardSettings.enabled) {
 		// TODO: This could actually support stereo now, with an appropriate shader.
 
@@ -1268,16 +1301,20 @@ void PresentationCommon::CopyToOutput(const DisplayLayoutConfig &config) {
 		setViewport(0.0f, 0.0f, (float)output.pixelWidth, (float)output.pixelHeight);
 		draw_->Draw(4, 0);
 	}
+	V4X_COPY("draw done");
 
 	if (drawOverlay && overlay.layer == OverlayLayer::Foreground) {
 		DrawOverlay(overlay, output);
+		V4X_COPY("foreground overlay done");
 	}
 
 	DoRelease(srcFramebuffer_);
 	DoRelease(srcTexture_);
+	V4X_COPY("release done");
 
 	// Unbinds all textures and samplers too, needed since sometimes a MakePixelTexture is deleted etc.
 	draw_->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	V4X_COPY("invalidate done");
 
 	presentedThisFrame_ = true;
 }

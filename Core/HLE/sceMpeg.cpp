@@ -1112,6 +1112,9 @@ void __VideoPmpDoState(PointerWrap &p){
 }
 
 static u32 sceMpegAvcDecode(u32 mpeg, u32 auAddr, u32 frameWidth, u32 bufferAddr, u32 initAddr) {
+	static int diagN = 0;
+	++diagN;
+	const bool diag = diagN <= 60 || (diagN % 1000) == 0;
 	MpegContext *ctx = getMpegCtx(mpeg);
 	if (!ctx) {
 		return hleLogWarning(Log::Mpeg, -1, "bad mpeg handle");
@@ -1140,6 +1143,10 @@ static u32 sceMpegAvcDecode(u32 mpeg, u32 auAddr, u32 frameWidth, u32 bufferAddr
 	u32 buffer = Memory::ReadUnchecked_U32(bufferAddr);
 	u32 init = Memory::ReadUnchecked_U32(initAddr);
 	DEBUG_LOG(Log::Mpeg, "video: bufferAddr = %08x, *buffer = %08x, *init = %08x", bufferAddr, buffer, init);
+#if PPSSPP_TEMP_DIAG
+	if (diag)
+		NOTICE_LOG(Log::Mpeg, "TEMP-DIAG mpegdec #%d au=%08x fw=%d buffer=%08x *buffer=%08x *init=%08x packetsRead=%d packets=%d avail=%d end=%d mode=%d", diagN, auAddr, frameWidth, bufferAddr, buffer, init, ringbuffer->packetsRead, ringbuffer->packets, ringbuffer->packetsAvail, ctx->mediaengine->IsVideoEnd() ? 1 : 0, ctx->videoPixelMode);
+#endif
 
 	// check and decode pmp video
 	bool ispmp = false;
@@ -1179,8 +1186,22 @@ static u32 sceMpegAvcDecode(u32 mpeg, u32 auAddr, u32 frameWidth, u32 bufferAddr
 		gpu->PerformWriteFormattedFromMemory(buffer, bufferSize, frameWidth, (GEBufferFormat)ctx->videoPixelMode);
 		ctx->avc.avcFrameStatus = 1;
 		ctx->videoFrameCount++;
+		if (diag) {
+			int nz = 0;
+			for (int i = 0; i < 8192; i += 4) {
+				if (Memory::ReadUnchecked_U32(buffer + i) != 0)
+					nz++;
+			}
+#if PPSSPP_TEMP_DIAG
+			NOTICE_LOG(Log::Mpeg, "TEMP-DIAG mpegdec #%d ok bufsize=%d frameCount=%d nz8192=%d", diagN, bufferSize, ctx->videoFrameCount, nz);
+#endif
+		}
 	} else {
 		ctx->avc.avcFrameStatus = 0;
+#if PPSSPP_TEMP_DIAG
+		if (diag)
+			NOTICE_LOG(Log::Mpeg, "TEMP-DIAG mpegdec #%d stepVideo FAILED frameCount=%d", diagN, ctx->videoFrameCount);
+#endif
 	}
 	s32 afterAvail = ringbuffer->packets - ctx->mediaengine->getRemainSize() / 2048;
 	// Don't actually reset avail, we only change it by what was decoded.
@@ -1586,7 +1607,7 @@ static u32 sceMpegRingbufferPut(u32 ringbufferAddr, int numPackets, int availabl
 	numPackets = std::min(numPackets, available);
 	// Generally, program will call sceMpegRingbufferAvailableSize() before this func.
 	// Seems still need to check actual available, Patapon 3 for example.
-	numPackets = std::min(numPackets, ringbuffer->packets - ringbuffer->packetsAvail);
+	numPackets = std::min(numPackets, (int)(ringbuffer->packets - ringbuffer->packetsAvail));
 	if (numPackets <= 0) {
 		return hleLogDebug(Log::Mpeg, 0, "no packets to enqueue");
 	}

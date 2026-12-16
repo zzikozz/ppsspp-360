@@ -533,14 +533,27 @@ u32 IRInterpret(MIPSState *mips, const IRInst *inst, const IRInst *chainArena) {
 		IR_CASE(LoadVec4)
 		{
 			u32 base = mips->r[inst->src1] + inst->constant;
+#ifdef COMMON_BIG_ENDIAN
+			// Guest memory is little-endian; a raw memcpy would swap every float.
+			for (u32 i = 0; i < 4; i++) {
+				mips->f[inst->dest + i] = space.ReadUnchecked_Float(base + i * 4);
+			}
+#else
 			// This compiles to a nice SSE load/store on x86, and hopefully similar on ARM.
 			memcpy(&mips->f[inst->dest], space.GetPointerUnchecked(base), 4 * 4);
+#endif
 			IR_NEXT;
 		}
 		IR_CASE(StoreVec4)
 		{
 			u32 base = mips->r[inst->src1] + inst->constant;
+#ifdef COMMON_BIG_ENDIAN
+			for (u32 i = 0; i < 4; i++) {
+				space.WriteUnchecked_Float(mips->f[inst->dest + i], base + i * 4);
+			}
+#else
 			memcpy((float *)space.GetPointerUnchecked(base), &mips->f[inst->dest], 4 * 4);
+#endif
 			IR_NEXT;
 		}
 
@@ -1088,45 +1101,51 @@ u32 IRInterpret(MIPSState *mips, const IRInst *inst, const IRInst *chainArena) {
 		IR_CASE(Mult)
 		{
 			s64 result = (s64)(s32)mips->r[inst->src1] * (s64)(s32)mips->r[inst->src2];
-			memcpy(&mips->lo, &result, 8);  // note: lo is followed by hi, so this is ok (little-endian).
+			mips->lo = (u32)result;
+			mips->hi = (u32)((u64)result >> 32);
 			IR_NEXT;
 		}
 		IR_CASE(MultU)
 		{
 			u64 result = (u64)mips->r[inst->src1] * (u64)mips->r[inst->src2];
-			memcpy(&mips->lo, &result, 8);
+			mips->lo = (u32)result;
+			mips->hi = (u32)((u64)result >> 32);
 			IR_NEXT;
 		}
 		IR_CASE(Madd)
 		{
 			s64 result;
-			memcpy(&result, &mips->lo, 8);
+			result = (s64)(((u64)mips->hi << 32) | mips->lo);
 			result += (s64)(s32)mips->r[inst->src1] * (s64)(s32)mips->r[inst->src2];
-			memcpy(&mips->lo, &result, 8);
+			mips->lo = (u32)result;
+			mips->hi = (u32)((u64)result >> 32);
 			IR_NEXT;
 		}
 		IR_CASE(MaddU)
 		{
 			s64 result;
-			memcpy(&result, &mips->lo, 8);
+			result = (s64)(((u64)mips->hi << 32) | mips->lo);
 			result += (u64)mips->r[inst->src1] * (u64)mips->r[inst->src2];
-			memcpy(&mips->lo, &result, 8);
+			mips->lo = (u32)result;
+			mips->hi = (u32)((u64)result >> 32);
 			IR_NEXT;
 		}
 		IR_CASE(Msub)
 		{
 			s64 result;
-			memcpy(&result, &mips->lo, 8);
+			result = (s64)(((u64)mips->hi << 32) | mips->lo);
 			result -= (s64)(s32)mips->r[inst->src1] * (s64)(s32)mips->r[inst->src2];
-			memcpy(&mips->lo, &result, 8);
+			mips->lo = (u32)result;
+			mips->hi = (u32)((u64)result >> 32);
 			IR_NEXT;
 		}
 		IR_CASE(MsubU)
 		{
 			s64 result;
-			memcpy(&result, &mips->lo, 8);
+			result = (s64)(((u64)mips->hi << 32) | mips->lo);
 			result -= (u64)mips->r[inst->src1] * (u64)mips->r[inst->src2];
-			memcpy(&mips->lo, &result, 8);
+			mips->lo = (u32)result;
+			mips->hi = (u32)((u64)result >> 32);
 			IR_NEXT;
 		}
 

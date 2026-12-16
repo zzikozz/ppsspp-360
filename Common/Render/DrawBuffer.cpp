@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <stddef.h>
 
+#include "ppsspp_config.h"
+
 #include "Common/System/Display.h"
 #include "Common/Math/math_util.h"
 #include "Common/Render/TextureAtlas.h"
@@ -15,6 +17,22 @@
 #include "Common/StringUtils.h"
 
 #include "Common/Math/math_util.h"
+
+#if PPSSPP_TEMP_DIAG
+// TEMP-DIAG (UI menu rendering): log each distinct UI draw once, to compare
+// what the guest asks the GPU to sample against what ends up on screen.
+static bool DiagSeenOnce(const char *key) {
+	static std::vector<std::string> seen;
+	for (const auto &s : seen) {
+		if (s == key)
+			return true;
+	}
+	if (seen.size() >= 250)
+		return true;
+	seen.emplace_back(key);
+	return false;
+}
+#endif
 
 DrawBuffer::DrawBuffer() {
 	verts_ = new Vertex[MAX_VERTS];
@@ -209,6 +227,15 @@ void DrawBuffer::DrawImageStretch(ImageID atlas_image, float x1, float y1, float
 	const AtlasImage *image = atlas->getImage(atlas_image);
 	if (!image)
 		return;
+#if PPSSPP_TEMP_DIAG
+	{
+		char key[160];
+		snprintf(key, sizeof(key), "img %s %.0f,%.0f,%.0f,%.0f %08x", image->name, x1, y1, x2, y2, color);
+		if (!DiagSeenOnce(key)) {
+			WARN_LOG(Log::G3D, "TEMP-DIAG draw %s uv=(%.4f,%.4f,%.4f,%.4f) %dx%d", key, image->u1, image->v1, image->u2, image->v2, image->w, image->h);
+		}
+	}
+#endif
 	V(x1,	y1, color, image->u1, image->v1);
 	V(x2,	y1, color, image->u2, image->v1);
 	V(x2,	y2, color, image->u2, image->v2);
@@ -741,6 +768,21 @@ void DrawBuffer::DrawText(FontID font, std::string_view text, float x, float y, 
 	unsigned int cval;
 	float w, h;
 	MeasureText(font, text, &w, &h);
+#if PPSSPP_TEMP_DIAG
+	{
+		char key[256];
+		snprintf(key, sizeof(key), "txt %s %.1f,%.1f %.2f %.48s", atlasfont->name, x, y, fontscalex, std::string(text).c_str());
+		if (!DiagSeenOnce(key)) {
+			int first = text.empty() ? ' ' : (unsigned char)text[0];
+			const AtlasChar *c0 = atlasfont->getChar(first);
+			if (c0) {
+				WARN_LOG(Log::G3D, "TEMP-DIAG draw %s size=(%.1f,%.1f) glyphUV=(%.4f,%.4f,%.4f,%.4f) pw=%u ph=%u wx=%.1f", key, w, h, c0->sx, c0->sy, c0->ex, c0->ey, c0->pw, c0->ph, c0->wx);
+			} else {
+				WARN_LOG(Log::G3D, "TEMP-DIAG draw %s size=(%.1f,%.1f) no-glyph", key, w, h);
+			}
+		}
+	}
+#endif
 	if (align) {
 		DoAlign(align, &x, &y, &w, &h);
 	}
