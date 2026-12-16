@@ -248,3 +248,25 @@ Builds run in WSL Ubuntu: `cmake --build build-xbox360 --target <t> -j8`
   NativeKey/GameButtonClick traces, pad-change log, Daxter probe) removed
   again. Older diagnostic instrumentation from earlier sessions remains in
   the tree (`thin3d_v4x.cpp` is still untracked, with its frame-600 dumps).
+
+- ui47: Sonic Rivals autoboot works (intro renders, flips advance).
+  Menu launch of any title after spending time in the menu crashes at the
+  first idle thread switch during boot (`switch #1 to idle0`, then guest
+  `CPU Jump: Invalid jump ... jr ra` to a host XEX address, or Xenia host
+  death executing data at 0x83B36xxx). Reproduced ui41 (Daxter, user press),
+  ui49 (Sonic, synthetic), ui51 (ACB), ui52/53/56/57/59/60/61 (Sonic, host
+  death); successes: ui44/ui45 (click at t=3s), ui48 (Silent Hill at t=12s),
+  ui54 (ACB at t=12s, with boot cleanup), user manual tries intermittently.
+  Autoboot (ui42 Daxter, ui47 Sonic) always clean.
+- Bisection for the menu-launch crash (all still crashed): PMF preview video
+  disabled, PMF audio decode task disabled, BackgroundAudio entirely
+  disabled (SetGame/Play on XBOX360), GameInfoCache worker enqueue disabled,
+  CPUCore=0 classic interpreter (ui50/ui62 also crash), boot-time cleanup
+  (SetGame("") + GameInfoCache::CancelAll in EmuScreen::bootGame, kept as
+  mitigation, insufficient alone). Pure menu idle rendering for 55s does not
+  crash by itself (ui63, click missed); crash needs an actual launch after
+  dwell. Prime remaining suspect: guest-RAM arena placement vs host heap
+  growth collision when Memory::Init runs late (menu) vs early (autoboot) —
+  to test by logging the arena base in both paths.
+- ui64: all bisect disables and synthetic presses reverted; clean build in
+  run-ui (cache/PMF/audio restored, boot cleanup kept).
