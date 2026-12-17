@@ -372,11 +372,12 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 	coreParam.pixelWidth = g_display.pixel_xres;
 	coreParam.pixelHeight = g_display.pixel_yres;
 
-	// Clean slate before booting from the menu: background work from the game
-	// browser (cache loaders, preview audio) is still running when a game is
-	// picked here. Autoboot has none of it and never crashes at the first
-	// thread switch during boot; stop it all before PSP_InitStart.
+	// TEMP-DIAG (menu-launch crash): clean slate before booting from the menu.
+	// Background work from the game browser (cache loaders, preview audio) is
+	// still running when a game is picked here; autoboot has none of it and
+	// never crashes at the first thread switch during boot.
 #if PPSSPP_PLATFORM(XBOX360)
+	g_BackgroundAudio.Clear(true);
 	g_BackgroundAudio.SetGame(Path());
 	if (g_gameInfoCache) {
 		g_gameInfoCache->CancelAll();
