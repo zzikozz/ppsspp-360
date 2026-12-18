@@ -374,6 +374,9 @@ void *ReserveMemoryPages(size_t size) {
 		ERROR_LOG(Log::MemMap, "Failed to reserve %d bytes of memory", (int)size);
 		return nullptr;
 	}
+	// malloc does not zero-fill: commit on other platforms yields zero
+	// pages, and callers (the block shadow) rely on entries starting at 0.
+	memset(ptr, 0, size);
 	return ptr;
 #else
 	void *ptr = mmap(0, size, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);

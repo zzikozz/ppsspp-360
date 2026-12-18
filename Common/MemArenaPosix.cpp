@@ -177,6 +177,10 @@ u8* MemArena::Find4GBBase() {
     void* base = std::malloc(0x0C000000);
     if (!base) {
         ERROR_LOG(Log::MemMap, "Failed to malloc 192 MB for the PSP memory arena");
+    } else {
+        // The mmap paths hand out zero-filled views; a recycled heap chunk
+        // would otherwise leave PSP RAM holding stale host data.
+        std::memset(base, 0, 0x0C000000);
     }
     return static_cast<u8*>(base);
 #else
