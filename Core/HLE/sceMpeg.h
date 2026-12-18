@@ -140,12 +140,13 @@ void __MpegLoadModule(int version, u32 crc);
 void Register_sceMpeg();
 
 // One block of the scatter-gather list sceMpegBasePESpacketCopy walks. Shared because the PMP
-// video path reads the same list back.
+// video path reads the same list back. The fields are guest little-endian words read straight
+// from game memory, so they need the _le types on a big-endian host.
 struct SceMpegLLI {
-	u32 pSrc;
-	u32 pDst;
-	u32 Next;
-	int iSize;
+	u32_le pSrc;
+	u32_le pDst;
+	u32_le Next;
+	s32_le iSize;
 };
 
 // sceMpegBasePESpacketCopy hands the list it just walked to the PMP path, which decodes from it.

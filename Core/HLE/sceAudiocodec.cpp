@@ -721,7 +721,7 @@ static int sceAudiocodecGetInfo(u32 ctxPtr, int codec) {
 			// here, its audio will be wrong in a way that starts right here.
 			WARN_LOG(Log::ME, "sceAudiocodecGetInfo: no MP3 frame at inBuf %08x", ctx->inBuf);
 			ctx->fmt.mp3.unk2c = 0xFFFFFFFF;
-			for (s32 *field = &ctx->fmt.mp3.version; field <= &ctx->fmt.mp3.emphasis; ++field) {
+			for (s32_le *field = &ctx->fmt.mp3.version; field <= &ctx->fmt.mp3.emphasis; ++field) {
 				*field = -1;
 			}
 			ctx->err = -2;
