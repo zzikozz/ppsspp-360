@@ -1780,8 +1780,8 @@ void GPUCommon::Execute_ViewMtxNum(u32 op, u32 diff) {
 	const int count = i;
 #if PPSSPP_TEMP_DIAG
 	{ static int vmLog = 0; if (vmLog < 24) { vmLog++; NOTICE_LOG(Log::G3D, "TEMP-DIAG viewmtxnum #%d op=%u fastLoad=%d count=%d view=[%g %g %g %g | %g %g]", vmLog, op & 0xF, (int)fastLoad, count, gstate.viewMatrix[0], gstate.viewMatrix[1], gstate.viewMatrix[2], gstate.viewMatrix[3], gstate.viewMatrix[5], gstate.viewMatrix[10]); } }
-	gstate.viewmtxnum = (GE_CMD_VIEWMATRIXNUMBER << 24) | ((op & 0xF) + count);
 #endif
+	gstate.viewmtxnum = (GE_CMD_VIEWMATRIXNUMBER << 24) | ((op & 0xF) + count);
 
 	// Skip over the loaded data, it's done now.
 	currentList->pc += count * 4;
@@ -1800,8 +1800,8 @@ void GPUCommon::Execute_ViewMtxData(u32 op, u32 diff) {
 	num++;
 #if PPSSPP_TEMP_DIAG
 	{ static int vdLog = 0; if (vdLog < 24) { vdLog++; NOTICE_LOG(Log::G3D, "TEMP-DIAG viewmtxdata #%d num=%d newValBits=%08x view0=%g", vdLog, num - 1, newVal, gstate.viewMatrix[0]); } }
-	gstate.viewmtxnum = (GE_CMD_VIEWMATRIXNUMBER << 24) | (num & 0x00FFFFFF);
 #endif
+	gstate.viewmtxnum = (GE_CMD_VIEWMATRIXNUMBER << 24) | (num & 0x00FFFFFF);
 	gstate.viewmtxdata = GE_CMD_VIEWMATRIXDATA << 24;
 }
 
