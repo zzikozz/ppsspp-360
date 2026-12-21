@@ -14,7 +14,7 @@ CC := $(XSDK)/bin/powerpc-xsdk-elf-gcc
 
 REPO_ROOT := ../..
 
-QEMU ?= $(HOME)/qemu42/out/usr/bin/qemu-ppc64abi32-static -cpu 970
+QEMU ?= $(HOME)/qemu42/out/usr/bin/qemu-ppc64abi32-static -cpu power7
 
 CXXFLAGS := -std=c++17 -O2 -g -mcall-xsdk -fno-exceptions -fno-rtti -Wall -Wextra \
 	-I$(REPO_ROOT)

@@ -53,6 +53,13 @@ enum PPCFPReg : int {
 	F24, F25, F26, F27, F28, F29, F30, F31,
 };
 
+enum PPCVRReg : int {
+	V0 = 0, V1, V2, V3, V4, V5, V6, V7,
+	V8, V9, V10, V11, V12, V13, V14, V15,
+	V16, V17, V18, V19, V20, V21, V22, V23,
+	V24, V25, V26, V27, V28, V29, V30, V31,
+};
+
 // Branch options (BO field).
 enum : int {
 	BO_DECREMENT = 16,
@@ -152,13 +159,11 @@ public:
 	}
 	// Like LI32, but zero-extends into the full register. LI32's lis+ori sign-extends
 	// bit 31 into the upper half, which is a wild EA/branch target in 64-bit mode
-	// (compiled code loads pointers with lwz for this reason). Round-trips through
-	// 0(r1): LWZ zero-extends in both 32- and 64-bit modes. The caller must have a
-	// valid frame at r1 whose 0(r1) word is scratch (dispatcher/blocks do).
+	// (compiled code loads pointers with lwz for this reason). CLRLDI keeps this in
+	// registers: the old STW/LWZ round trip used 0(r1), the Xenon back-chain word.
 	void LI32Z(PPCReg rd, u32 value) {
 		LI32(rd, value);
-		STW(rd, R1, 0);
-		LWZ(rd, R1, 0);
+		CLRLDI(rd, rd, 32);
 	}
 	void LI64(PPCReg rd, u64 value) {
 		if (value <= 0xFFFFFFFFull && (value >> 31) == 0) {
@@ -302,6 +307,89 @@ public:
 	void LFS(PPCFPReg fd, PPCReg ra, s32 d) { Emit(0xC0000000u | Reg(fd) | RegA(ra) | Imm(d)); }
 	void STFD(PPCFPReg fs, PPCReg ra, s32 d) { Emit(0xD8000000u | Reg(fs) | RegA(ra) | Imm(d)); }
 	void STFS(PPCFPReg fs, PPCReg ra, s32 d) { Emit(0xD0000000u | Reg(fs) | RegA(ra) | Imm(d)); }
+	void LFDU(PPCFPReg fd, PPCReg ra, s32 d) { Emit(0xCC000000u | Reg(fd) | RegA(ra) | Imm(d)); }
+	void LFSU(PPCFPReg fd, PPCReg ra, s32 d) { Emit(0xC4000000u | Reg(fd) | RegA(ra) | Imm(d)); }
+	void STFDU(PPCFPReg fs, PPCReg ra, s32 d) { Emit(0xDC000000u | Reg(fs) | RegA(ra) | Imm(d)); }
+	void STFSU(PPCFPReg fs, PPCReg ra, s32 d) { Emit(0xD4000000u | Reg(fs) | RegA(ra) | Imm(d)); }
+	void LHAU(PPCReg rd, PPCReg ra, s32 d) { Emit(0xAC000000u | Reg(rd) | RegA(ra) | Imm(d)); }
+
+	// ---- Floating point (A-form / X-form) ----
+	// Single precision: fadds fd,fa,fb
+	void FADDS(PPCFPReg fd, PPCFPReg fa, PPCFPReg fb) { Emit(0xEC00002Au | Reg(fd) | RegA(fa) | RegB(fb)); }
+	void FSUBS(PPCFPReg fd, PPCFPReg fa, PPCFPReg fb) { Emit(0xEC000028u | Reg(fd) | RegA(fa) | RegB(fb)); }
+	void FMULS(PPCFPReg fd, PPCFPReg fa, PPCFPReg fc) { Emit(0xEC000032u | Reg(fd) | RegA(fa) | RegC(fc)); }
+	void FDIVS(PPCFPReg fd, PPCFPReg fa, PPCFPReg fb) { Emit(0xEC000024u | Reg(fd) | RegA(fa) | RegB(fb)); }
+	// fmadds fd,fa,fc,fb -> fd = fa * fc + fb
+	void FMADDS(PPCFPReg fd, PPCFPReg fa, PPCFPReg fc, PPCFPReg fb) { Emit(0xEC00003Au | Reg(fd) | RegA(fa) | RegB(fb) | RegC(fc)); }
+	// Double precision
+	void FADD(PPCFPReg fd, PPCFPReg fa, PPCFPReg fb) { Emit(0xFC00002Au | Reg(fd) | RegA(fa) | RegB(fb)); }
+	void FSUB(PPCFPReg fd, PPCFPReg fa, PPCFPReg fb) { Emit(0xFC000028u | Reg(fd) | RegA(fa) | RegB(fb)); }
+	void FMUL(PPCFPReg fd, PPCFPReg fa, PPCFPReg fc) { Emit(0xFC000032u | Reg(fd) | RegA(fa) | RegC(fc)); }
+	void FDIV(PPCFPReg fd, PPCFPReg fa, PPCFPReg fb) { Emit(0xFC000024u | Reg(fd) | RegA(fa) | RegB(fb)); }
+	// fmadd fd,fa,fc,fb -> fd = fa * fc + fb
+	void FMADD(PPCFPReg fd, PPCFPReg fa, PPCFPReg fc, PPCFPReg fb) { Emit(0xFC00003Au | Reg(fd) | RegA(fa) | RegB(fb) | RegC(fc)); }
+	void FMSUB(PPCFPReg fd, PPCFPReg fa, PPCFPReg fc, PPCFPReg fb) { Emit(0xFC000038u | Reg(fd) | RegA(fa) | RegB(fb) | RegC(fc)); }
+
+	// frsp fd,fb: round to single precision
+	void FRSP(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC000018u | Reg(fd) | RegB(fb)); }
+	// Round to integer (to double), then convert.
+	void FRIM(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC0003D0u | Reg(fd) | RegB(fb)); }
+	void FRIP(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC000390u | Reg(fd) | RegB(fb)); }
+	void FRIZ(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC000350u | Reg(fd) | RegB(fb)); }
+	// fctiwz fd,fb: convert to 32-bit int (round to zero); result in the low half of the FPR.
+	void FCTIWZ(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC00001Eu | Reg(fd) | RegB(fb)); }
+	// fcfid fd,fb: convert 64-bit integer to double
+	void FCFID(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC00069Cu | Reg(fd) | RegB(fb)); }
+	// fmr fd,fb
+	void FMR(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC000090u | Reg(fd) | RegB(fb)); }
+	void FNEG(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC000050u | Reg(fd) | RegB(fb)); }
+	void FABS(PPCFPReg fd, PPCFPReg fb) { Emit(0xFC000210u | Reg(fd) | RegB(fb)); }
+
+	// ---- AltiVec (VMX) ----
+	// Encodings from powerpc-xsdk-elf-gcc -mcpu=cell -maltivec, checked in tests/ppc_qemu.
+	void LVX(PPCVRReg vd, PPCReg ra, PPCReg rb) { Emit(0x7C0000CEu | Reg(vd) | RegA(ra) | RegB(rb)); }
+	void LVXL(PPCVRReg vd, PPCReg ra, PPCReg rb) { Emit(0x7C0002CEu | Reg(vd) | RegA(ra) | RegB(rb)); }
+	void STVX(PPCVRReg vs, PPCReg ra, PPCReg rb) { Emit(0x7C0001CEu | Reg(vs) | RegA(ra) | RegB(rb)); }
+	void STVXL(PPCVRReg vs, PPCReg ra, PPCReg rb) { Emit(0x7C0003CEu | Reg(vs) | RegA(ra) | RegB(rb)); }
+	void LVEWX(PPCVRReg vd, PPCReg ra, PPCReg rb) { Emit(0x7C00008Eu | Reg(vd) | RegA(ra) | RegB(rb)); }
+	void LVEBX(PPCVRReg vd, PPCReg ra, PPCReg rb) { Emit(0x7C00000Eu | Reg(vd) | RegA(ra) | RegB(rb)); }
+	void STVEBX(PPCVRReg vs, PPCReg ra, PPCReg rb) { Emit(0x7C00010Eu | Reg(vs) | RegA(ra) | RegB(rb)); }
+	void VADDUWM(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x10000080u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VSUBUWM(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x10000480u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VXOR(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x100004C4u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VAND(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x10000404u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VOR(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x10000484u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VANDC(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x10000444u | Reg(vd) | RegA(va) | RegB(vb)); }
+
+	// Floating point.
+	void VADDFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000000Au | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VSUBFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000004Au | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VMAXFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000040Au | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VMINFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000044Au | Reg(vd) | RegA(va) | RegB(vb)); }
+	// Compare: all-ones per lane where the predicate holds, zero otherwise (false when unordered).
+	void VCMPEQFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x100000C6u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VCMPGTFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x100002C6u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VCMPGEFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x100001C6u | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VSPLTW(PPCVRReg vd, PPCVRReg vb, int uimm) { Emit(0x1000028Cu | Reg(vd) | RegB(vb) | ((u32)(uimm & 3) << 16)); }
+	void VSPLTH(PPCVRReg vd, PPCVRReg vb, int uimm) { Emit(0x1000024Cu | Reg(vd) | RegB(vb) | ((u32)(uimm & 7) << 16)); }
+	void VSPLTB(PPCVRReg vd, PPCVRReg vb, int uimm) { Emit(0x1000020Cu | Reg(vd) | RegB(vb) | ((u32)(uimm & 15) << 16)); }
+	void VSPLTISW(PPCVRReg vd, int simm) { Emit(0x1000038Cu | Reg(vd) | (((u32)simm & 0x1F) << 16)); }
+	// vcfsx/vcfux/vctsxs/vctuxs vd,uimm,vb: the UIMM sits in the VB field, the source in VA.
+	void VCFSX(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000034Au | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
+	void VCFUX(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000030Au | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
+	void VCTSXS(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x100003CAu | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
+	void VCTUXS(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000038Au | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
+	void VMADDFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vc, PPCVRReg vb) { Emit(0x1000082Eu | Reg(vd) | RegA(va) | RegB(vb) | RegC(vc)); }
+	void VNMSUBFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vc, PPCVRReg vb) { Emit(0x1000082Fu | Reg(vd) | RegA(va) | RegB(vb) | RegC(vc)); }
+	void VPERM(PPCVRReg vd, PPCVRReg va, PPCVRReg vb, PPCVRReg vc) { Emit(0x1000006Bu | Reg(vd) | RegA(va) | RegB(vb) | RegC(vc)); }
+	void VSLDOI(PPCVRReg vd, PPCVRReg va, PPCVRReg vb, int sh) { Emit(0x1000002Cu | Reg(vd) | RegA(va) | RegB(vb) | ((u32)(sh & 15) << 6)); }
+	void VMRGHW(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000008Cu | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VMRGLW(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000018Cu | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VMRGHB(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000000Cu | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VMRGLB(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000010Cu | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VPKSWSS(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x100001CEu | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VPKSWUS(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000014Eu | Reg(vd) | RegA(va) | RegB(vb)); }
+	void VPKUWUS(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x100000CEu | Reg(vd) | RegA(va) | RegB(vb)); }
 	// DS-form: the low two displacement bits must be zero.
 	void LD(PPCReg rd, PPCReg ra, s32 d) { Emit(0xE8000000u | Reg(rd) | RegA(ra) | (u32)(d & 0xFFFC)); }
 	void STD(PPCReg rs, PPCReg ra, s32 d) { Emit(0xF8000000u | Reg(rs) | RegA(ra) | (u32)(d & 0xFFFC)); }
@@ -447,6 +535,7 @@ private:
 	static u32 Reg(int r) { return ((u32)(r & 31)) << 21; }
 	static u32 RegA(int r) { return ((u32)(r & 31)) << 16; }
 	static u32 RegB(int r) { return ((u32)(r & 31)) << 11; }
+	static u32 RegC(int r) { return ((u32)(r & 31)) << 6; }
 	static u32 Imm(s32 i) { return (u32)i & 0xFFFF; }
 	static u32 MDShift(int sh) { return ((u32)(sh & 31) << 11) | (((u32)sh >> 5) & 1) << 1; }
 	static u32 MDMask(int m) { return ((u32)(m & 31) << 6) | ((((u32)m >> 5) & 1) << 5); }

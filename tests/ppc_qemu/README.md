@@ -3,8 +3,9 @@
 Runs real emitted PowerPC on the Windows host, with no console attached.
 
 The image is built for the Xenon toolchain (`powerpc-xsdk-elf-*`, `-mcall-xsdk`) and executed
-by `qemu-ppc64abi32 -cpu 970`, the one QEMU configuration that runs an ELF32 binary on a
-64-bit PowerPC core. That is the same ABI the Xbox 360 build uses, so an encoding, a frame or
+by `qemu-ppc64abi32 -cpu power7`, the one QEMU configuration that runs an ELF32 binary on a
+64-bit PowerPC core with AltiVec (the `970` model has no VMX, so the VMX tests trap there).
+That is the same ABI the Xbox 360 build uses, so an encoding, a frame or
 a helper call that works here works on the console:
 
 - `-mcall-xsdk` selects the Xenon calling convention: 8-byte argument slots, a frame whose

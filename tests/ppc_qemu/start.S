@@ -8,6 +8,10 @@ _start:
 	mr 30,3
 	mr 31,4
 	bl __libc_init_array
+	/* The ABI wants a 16-byte aligned stack (LVX/STVX fault otherwise); the
+	   process entry qemu gives us is only 8-aligned. argc/argv are safe in
+	   r30/r31, and the argument area stays above the aligned r1. */
+	clrrwi 1,1,4
 	mr 3,30
 	mr 4,31
 	bl main
