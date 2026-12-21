@@ -60,6 +60,7 @@
 
 #if PPSSPP_PLATFORM(XBOX360)
 #include <xsdk/jit.h>
+#include <xsdk/kernel.h>
 
 // The Xbox 360 has no executable-memory allocator; hand JIT code out of a static .jit pool
 // (64 KB-aligned, marked Code by elf2xex) and let titles' .jit input sections size it.
@@ -339,12 +340,24 @@ void *AllocateMemoryPages(size_t size, uint32_t memProtFlags) {
 	}
 #else
 	size = ppsspp_round_page(size);
+#if PPSSPP_PLATFORM(XBOX360)
+	// The same region type ReserveMemoryPages makes, so FreeMemoryPages can release it.
+	uint32_t protect = (memProtFlags & MEM_PROT_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
+	void *ptr = nullptr;
+	uint32_t size_bytes = (uint32_t)size;
+	const NTSTATUS status = NtAllocateVirtualMemory(&ptr, &size_bytes, MEM_RESERVE | MEM_COMMIT, protect, 0);
+	if (!NT_SUCCESS(status)) {
+		ERROR_LOG(Log::MemMap, "Failed to allocate raw memory pages: 0x%08X", (unsigned)status);
+		return nullptr;
+	}
+#else
 	uint32_t protect = ConvertProtFlagsUnix(memProtFlags);
 	void *ptr = mmap(0, size, protect, MAP_ANON | MAP_PRIVATE, -1, 0);
 	if (ptr == MAP_FAILED) {
 		ERROR_LOG(Log::MemMap, "Failed to allocate raw memory pages: errno=%d", errno);
 		return nullptr;
 	}
+#endif
 #endif
 
 	// printf("Mapped memory at %p (size %ld)\n", ptr,
@@ -369,14 +382,15 @@ void *ReserveMemoryPages(size_t size) {
 #else
 	size = ppsspp_round_page(size);
 #if PPSSPP_PLATFORM(XBOX360)
-	void *ptr = malloc(size);
-	if (!ptr) {
-		ERROR_LOG(Log::MemMap, "Failed to reserve %d bytes of memory", (int)size);
+	// Address space only: CommitMemoryPages backs the ranges actually used, and
+	// committed pages come zeroed, which callers (the block shadow) rely on.
+	void *ptr = nullptr;
+	uint32_t size_bytes = (uint32_t)size;
+	const NTSTATUS status = NtAllocateVirtualMemory(&ptr, &size_bytes, MEM_RESERVE, PAGE_READWRITE, 0);
+	if (!NT_SUCCESS(status)) {
+		ERROR_LOG(Log::MemMap, "Failed to reserve %d bytes of memory: 0x%08X", (int)size, (unsigned)status);
 		return nullptr;
 	}
-	// malloc does not zero-fill: commit on other platforms yields zero
-	// pages, and callers (the block shadow) rely on entries starting at 0.
-	memset(ptr, 0, size);
 	return ptr;
 #else
 	void *ptr = mmap(0, size, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
@@ -405,9 +419,13 @@ bool CommitMemoryPages(void *ptr, size_t size) {
 	}
 #else
 #if PPSSPP_PLATFORM(XBOX360)
-	// malloc'd memory is already committed.
-	(void)start;
-	(void)end;
+	void *base = (void *)start;
+	uint32_t size_bytes = (uint32_t)(end - start);
+	const NTSTATUS status = NtAllocateVirtualMemory(&base, &size_bytes, MEM_COMMIT, PAGE_READWRITE, 0);
+	if (!NT_SUCCESS(status)) {
+		ERROR_LOG(Log::MemMap, "CommitMemoryPages failed (%p, %d bytes): 0x%08X", (void *)start, (int)(end - start), (unsigned)status);
+		return false;
+	}
 	return true;
 #else
 	if (mprotect((void *)start, end - start, PROT_READ | PROT_WRITE) != 0) {
@@ -446,7 +464,14 @@ void FreeMemoryPages(void *ptr, size_t size) {
 	}
 #else
 #if PPSSPP_PLATFORM(XBOX360)
-	free(ptr);
+	// The pair of NtAllocateVirtualMemory above: a whole reservation, committed pages included.
+	(void)size;
+	void *base = ptr;
+	uint32_t size_bytes = 0;
+	const NTSTATUS status = NtFreeVirtualMemory(&base, &size_bytes, MEM_RELEASE, 0);
+	if (!NT_SUCCESS(status)) {
+		ERROR_LOG(Log::MemMap, "FreeMemoryPages failed: 0x%08X", (unsigned)status);
+	}
 #else
 	munmap(ptr, size);
 #endif

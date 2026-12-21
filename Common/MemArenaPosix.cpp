@@ -27,6 +27,10 @@
 #include <cstring>
 #include <string>
 
+#if PPSSPP_PLATFORM(XBOX360)
+#include <xsdk/kernel.h>
+#endif
+
 #ifndef MAP_NORESERVE
 // Not implemented on BSDs
 #define MAP_NORESERVE 0
@@ -115,6 +119,18 @@ void MemArena::ReleaseSpace() {
 		reserved_mem = nullptr;
 		reserved_size = 0;
 	}
+#elif PPSSPP_PLATFORM(XBOX360)
+	// Find4GBBase's reservation. Views in it are only pointers, so nothing else to release.
+	if (reserved_mem) {
+		void *base = reserved_mem;
+		uint32_t size = 0;
+		const NTSTATUS status = NtFreeVirtualMemory(&base, &size, MEM_RELEASE, 0);
+		if (!NT_SUCCESS(status)) {
+			ERROR_LOG(Log::MemMap, "Failed to release the memory arena: 0x%08X", (unsigned)status);
+		}
+		reserved_mem = nullptr;
+		reserved_size = 0;
+	}
 #endif
 }
 
@@ -174,6 +190,20 @@ u8* MemArena::Find4GBBase() {
 		return hardcoded_ptr;
 	}
 #elif defined(NO_MMAP)
+#if PPSSPP_PLATFORM(XBOX360)
+    // Reserve the flat 192 MB guest window. Only the ranges Core/MemMap.cpp maps views
+    // for get committed, which keeps the arena from taking a quarter of the console's RAM.
+    void *base = nullptr;
+    uint32_t size = 0x0C000000;
+    const NTSTATUS status = NtAllocateVirtualMemory(&base, &size, MEM_RESERVE, PAGE_READWRITE, 0);
+    if (!NT_SUCCESS(status)) {
+        ERROR_LOG(Log::MemMap, "Failed to reserve 192 MB for the PSP memory arena: 0x%08X", (unsigned)status);
+        return nullptr;
+    }
+    reserved_mem = base;
+    reserved_size = size;
+    return static_cast<u8*>(base);
+#else
     void* base = std::malloc(0x0C000000);
     if (!base) {
         ERROR_LOG(Log::MemMap, "Failed to malloc 192 MB for the PSP memory arena");
@@ -183,6 +213,7 @@ u8* MemArena::Find4GBBase() {
         std::memset(base, 0, 0x0C000000);
     }
     return static_cast<u8*>(base);
+#endif
 #else
 	// Keep the range reserved and map the views over it, so nothing else can be allocated in the gaps
 	// between them, or where a view is about to go (see MemArenaAndroid.cpp).

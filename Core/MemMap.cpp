@@ -276,6 +276,14 @@ static bool Memory_TryBase(MemMapSetupFlags flags) {
 				ERROR_LOG(Log::MemMap, "Failed at view %d", i);
 				goto bail;
 			}
+#if PPSSPP_PLATFORM(XBOX360)
+			// The arena is only reserved: commit the part this view uses. Folding mirrors
+			// share the previous view's range, and re-committing it is harmless.
+			if (!CommitMemoryPages(*view.out_ptr, view.size)) {
+				ERROR_LOG(Log::MemMap, "Failed to commit view %d", i);
+				goto bail;
+			}
+#endif
 		}
 #endif
 		viewPositions[i] = position;
