@@ -19,16 +19,24 @@
 
 #if PPSSPP_ARCH(PPC)
 
+#if PPSSPP_PLATFORM(XBOX360)
+extern "C" {
+#include <xsdk/log.h>
+}
+#endif
+
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
 
 #include "Common/Log.h"
 #include "Common/Log/LogManager.h"  // TEMP-DIAG hleCurrentThreadName
+#include "Common/MemoryUtil.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/MemMap.h"
 #include "Core/MIPS/MIPSTables.h"
+#include "Core/MIPS/MIPSVFPUUtils.h"
 #include "Core/MIPS/PPC/PPCJit.h"
 #include "Core/MIPS/IR/IRInterpreter.h"
 #include "Core/MIPS/JitCommon/JitCommon.h"
@@ -61,6 +69,21 @@ PPCJitBackend::PPCJitBackend(JitOptions &jitopt)
 
 	AllocCodeSpace(NATIVE_CODE_SPACE_SIZE);
 	regs_.Init(this);
+
+#if PPSSPP_PLATFORM(XBOX360)
+	// The dispatcher reads a block shadow entry for whatever PC it's handed, wild jumps
+	// included, and there is no fault handler on this platform. Back the whole index range
+	// while the JIT runs; the interpreter alone keeps the cheaper partial shadow.
+	if (Memory::blockShadow) {
+		if (!CommitMemoryPages(Memory::blockShadow, (size_t)Memory::BLOCK_SHADOW_MASK + 1)) {
+			ERROR_LOG(Log::JIT, "Failed to commit the block shadow for the JIT");
+		}
+	}
+#endif
+	WARN_LOG(Log::JIT, "PPC IR JIT backend created (code space %d MB)", NATIVE_CODE_SPACE_SIZE >> 20);
+#if PPSSPP_PLATFORM(XBOX360)
+	xsdk_log_write("PPCJIT: backend created code=%d MB shadow=%p", NATIVE_CODE_SPACE_SIZE >> 20, (void *)Memory::blockShadow);
+#endif
 }
 
 PPCJitBackend::~PPCJitBackend() {
@@ -236,6 +259,7 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 	compilingBlockNum_ = block_num;
 
 
+#if PPSSPP_TEMP_DIAG
 	// TEMP-DIAG: probe values at 08993628 entry.
 	if (startPC == 0x08993628) {
 		MR(R3, CTXREG);
@@ -259,6 +283,7 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 		MR(R3, CTXREG);
 		CallCpp((const void *)&DiagA6c);
 	}
+#endif
 
 
 	regs_.Start(startPC, instructions, count);
@@ -281,6 +306,7 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 		CompileIRInst(inst);
 
 		// TEMP-DIAG: non-flushing probes in 0891069c after Load32 (idx3) and SltUConst (idx10).
+#if PPSSPP_TEMP_DIAG
 		if (false && startPC == 0x0891069c && (i == 3 || i == 10 || i == 11 || i == 12)) {
 			MR(R3, CTXREG);
 			LI32(R4, (u32)i);
@@ -289,6 +315,7 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 			LoadGPR(R7, MIPS_REG_A1);
 			CallCppNoFlushDiag((const void *)&Diag69cMid);
 		}
+#endif
 
 		// Safety check, in case we get a bunch of really large jit ops without a lot of branching.
 		if (GetSpaceLeft() < 0x800) {
@@ -316,11 +343,10 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 
 	RecordIRAddresses(block_num, addresses);
 
+#if PPSSPP_TEMP_DIAG
 	// TEMP-DIAG: dump IR for blocks in the delay-loop neighborhood.
 	if ((startPC >= 0x08995b00 && startPC < 0x08995e00) || (startPC >= 0x088dd1a0 && startPC < 0x088dd260) || (startPC >= 0x08910600 && startPC < 0x08910b00) || (startPC >= 0x08993500 && startPC < 0x08993800) || (startPC >= 0x08933800 && startPC < 0x08936200) || (startPC >= 0x08939b00 && startPC < 0x0893a200) || (startPC >= 0x0893d000 && startPC < 0x0893e000) || (startPC >= 0x08940100 && startPC < 0x08940200) || (startPC >= 0x0893f100 && startPC < 0x0893f200) || (startPC >= 0x088b2000 && startPC < 0x088b3000)) {
-#if PPSSPP_TEMP_DIAG
 		NOTICE_LOG(Log::JIT, "TEMP-DIAG IRBLOCK %08x", startPC);
-#endif
 		for (int i = 0; i < count; ++i) {
 			char buf[256];
 			DisassembleIR(buf, sizeof(buf), instructions[i]);
@@ -333,12 +359,11 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 		static int coff = 0;
 		if (++coff <= 100000) {
 			const IRNativeBlock *nb = GetNativeBlock(block_num);
-#if PPSSPP_TEMP_DIAG
 			NOTICE_LOG(Log::JIT, "TEMP-DIAG coff #%d block=%d pc=%08x entry=%d checked=%d start=%d len=%d", coff, block_num, startPC,
 				nb ? nb->entryOffset : -1, nb ? nb->checkedOffset : -1, GetBlockCodeStart(block_num), len);
-#endif
 		}
 	}
+#endif
 
 	regs_.FlushAll();   // safety; block should already flush at its exit
 
@@ -347,7 +372,7 @@ bool PPCJitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 	// previous block's cache line, that line is otherwise never invalidated and linked
 	// entries execute stale bytes there.
 	PPCGen::FlushIcacheSection(blockCheckedStart, GetCodePointer());
-#if PPSSPP_PLATFORM(XBOX360)
+#if PPSSPP_PLATFORM(XBOX360) && PPSSPP_TEMP_DIAG
 	// TEMP-DIAG: dump emitted bytes for faulting block 088b25f8 (from checked prologue).
 	if (startPC == 0x088b25f8) {
 		const u8 *p = GetBasePtr() + GetNativeBlock(block_num)->checkedOffset;
@@ -412,6 +437,8 @@ void PPCJitBackend::CompIR_Generic(IRInst inst) {
 
 static constexpr size_t OFF_R = offsetof(MIPSState, r);
 static constexpr size_t OFF_F = offsetof(MIPSState, f);
+static constexpr size_t OFF_LO = offsetof(MIPSState, lo);
+static constexpr size_t OFF_HI = offsetof(MIPSState, hi);
 static constexpr size_t OFF_PC = offsetof(MIPSState, pc);
 static constexpr size_t OFF_DOWNCOUNT = offsetof(MIPSState, downcount);
 static constexpr size_t OFF_LLBIT = offsetof(MIPSState, llBit);
@@ -532,12 +559,13 @@ void PPCJitBackend::CompIR_Assign(IRInst inst) {
 void PPCJitBackend::CompIR_Shift(IRInst inst) {
 	const int sh = (int)inst.src2;
 	switch (inst.op) {
+	// SLW/SRW/SRAW take a 6-bit count on 64-bit PowerPC; MIPS (and IR) mask it to 5.
 	case IROp::Shl:
-		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); SLW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); CLRLWI(R4, R4, 27); SLW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
 	case IROp::Shr:
-		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); SRW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); CLRLWI(R4, R4, 27); SRW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
 	case IROp::Sar:
-		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); SRAW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
+		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); CLRLWI(R4, R4, 27); SRAW(R3, R3, R4); StoreGPR(inst.dest, R3); break;
 	case IROp::Ror:
 		// IR rotates right; RLWNM rotates left by its count, which masks to 5 bits.
 		LoadGPR(R3, inst.src1); LoadGPR(R4, inst.src2); LI(R5, 32); SUBF(R4, R4, R5); RLWNM(R3, R3, R4, 0, 31); StoreGPR(inst.dest, R3); break;
@@ -582,6 +610,88 @@ void PPCJitBackend::CompIR_Compare(IRInst inst) {
 	StoreGPR(inst.dest, R5);
 }
 
+void PPCJitBackend::CompIR_Mult(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Mult:
+	case IROp::MultU:
+		LoadGPR(R3, inst.src1);
+		LoadGPR(R4, inst.src2);
+		MULLW(R5, R3, R4);
+		if (inst.op == IROp::Mult) {
+			MULHW(R6, R3, R4);
+		} else {
+			MULHWU(R6, R3, R4);
+		}
+		STW(R5, CTXREG, (s32)OFF_LO);
+		STW(R6, CTXREG, (s32)OFF_HI);
+		break;
+	default:
+		CompIR_Generic(inst);
+		break;
+	}
+}
+
+void PPCJitBackend::CompIR_Div(IRInst inst) {
+	if (inst.op != IROp::Div && inst.op != IROp::DivU) {
+		CompIR_Generic(inst);
+		return;
+	}
+	const bool isSigned = inst.op == IROp::Div;
+
+	LoadGPR(R3, inst.src1);  // numerator
+	LoadGPR(R4, inst.src2);  // denominator
+
+	// Zero, and for signed the INT_MIN / -1 overflow, have defined results in the
+	// interpreter that DIVW doesn't give, so they are branched around.
+	CMPWI(R4, 0);
+	FixupBranch byZero = BEQ();
+
+	if (isSigned) {
+		LI32(R5, 0x80000000);
+		CMPW(R3, R5);
+		FixupBranch notMin = BNE();
+		CMPWI(R4, -1);
+		FixupBranch notOverflow = BNE();
+		// DIVW is undefined here; the remainder below still gives hi = 0 from
+		// this quotient (lo = 0x80000000), which is the hardware result.
+		FixupBranch haveQuotient = B();
+		SetJumpTarget(notOverflow);
+		SetJumpTarget(notMin);
+		DIVW(R5, R3, R4);
+		SetJumpTarget(haveQuotient);
+	} else {
+		DIVWU(R5, R3, R4);
+	}
+	// hi = numerator - quotient * denominator: the remainder on every path
+	// reaching here, without a second divide.
+	MULLW(R6, R4, R5);
+	SUBF(R6, R6, R3);
+	STW(R5, CTXREG, (s32)OFF_LO);
+	STW(R6, CTXREG, (s32)OFF_HI);
+	FixupBranch normalDone = B();
+
+	SetJumpTarget(byZero);
+	if (isSigned) {
+		// lo = numerator < 0 ? 1 : -1, hi = numerator.
+		CMPWI(R3, 0);
+		LI(R5, -1);
+		LI(R6, 1);
+		FixupBranch nonNegative = BGE();
+		MR(R5, R6);
+		SetJumpTarget(nonNegative);
+	} else {
+		// lo = numerator <= 0xFFFF ? 0xFFFF : -1, hi = numerator.
+		CMPLWI(R3, 0xFFFF);
+		LI(R5, -1);
+		FixupBranch greater = BGT();
+		LI32(R5, 0xFFFF);
+		SetJumpTarget(greater);
+	}
+	STW(R5, CTXREG, (s32)OFF_LO);
+	STW(R3, CTXREG, (s32)OFF_HI);
+	SetJumpTarget(normalDone);
+}
+
 // Compute guest effective address (r[src1] + constant, masked, + membase) into dst.
 void PPCJitBackend::EmitGuestPtr(PPCGen::PPCReg dst, u8 src1, u32 constant) {
 	LoadGPR(dst, src1);
@@ -593,16 +703,19 @@ void PPCJitBackend::EmitGuestPtr(PPCGen::PPCReg dst, u8 src1, u32 constant) {
 	LI32(R4, (u32)Memory::MEMVIEW32_MASK);
 	AND(dst, dst, R4);
 #ifdef NO_MMAP
-	// The malloc arena backs only the first 192 MB of the masked range; redirect stray
-	// addresses past it to the dummy zero page (see Memory::ArenaPtr).
-	LI32(R4, 0x0C000000);
-	CMPLW(dst, R4);
-	PPCGen::FixupBranch notStray = BLT();
+	// Only the ranges backing real PSP memory are committed (Memory::g_arenaBackedPages);
+	// redirect the rest to the dummy zero page (see Memory::ArenaPtr).
+	SRWI(R5, dst, 12);
+	LI32Z(R4, (u32)(uintptr_t)Memory::g_arenaBackedPages);
+	ADD(R5, R4, R5);
+	LBZ(R5, R5, 0);
+	CMPWI(R5, 0);
+	PPCGen::FixupBranch backed = BNE();
 	ANDI(R5, dst, 0xFFFF);
 	LI32Z(R4, (u32)(uintptr_t)Memory::ArenaStrayPage());
 	ADD(dst, R4, R5);
 	PPCGen::FixupBranch strayDone = B();
-	SetJumpTarget(notStray);
+	SetJumpTarget(backed);
 #endif
 	// + space->base
 	LWZ(R4, CTXREG, (s32)OFF_SPACE);
@@ -659,6 +772,146 @@ void PPCJitBackend::CompIR_Store(IRInst inst) {
 	}
 }
 
+
+// ---- Vec4 / VFPU lowering with VMX ----
+//
+// A Vec4 IR op reads or writes four consecutive VFPU registers starting at
+// inst.src1/src2/dest. MIPSState keeps f/v contiguous and 16-byte aligned, so a
+// register number that is a multiple of 4 is a 16-byte aligned effective address,
+// which is what LVX/STVX require; anything else falls back to the IR interpreter.
+// v0-v19 are volatile in the Xenon ABI, so the vector scratch never needs saving.
+//
+// Float caveat: VMX arithmetic runs with the VSCR's denormal mode and its own NaN
+// rules, while the interpreter uses the scalar FPU. The values agree except for
+// denormals and NaN payloads.
+
+alignas(16) static const float vec4One[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+void PPCJitBackend::VecLoad(PPCGen::PPCVRReg vd, u8 reg) {
+	ADDI(R12, CTXREG, (s32)(OFF_F + (size_t)reg * 4));
+	LVX(vd, R0, R12);
+}
+
+void PPCJitBackend::VecStore(PPCGen::PPCVRReg vd, u8 reg) {
+	ADDI(R12, CTXREG, (s32)(OFF_F + (size_t)reg * 4));
+	STVX(vd, R0, R12);
+}
+
+void PPCJitBackend::VecLoadConst(PPCGen::PPCVRReg vd, const void *addr) {
+	LI32Z(R12, (u32)(uintptr_t)addr);
+	LVX(vd, R0, R12);
+}
+
+void PPCJitBackend::CompIR_VecAssign(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Vec4Mov:
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		VecStore(V0, inst.dest);
+		break;
+	case IROp::Vec4Init:
+		if (!Vec4Aligned(inst.dest) || inst.src1 >= 8) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoadConst(V0, vec4InitValues[inst.src1]);
+		VecStore(V0, inst.dest);
+		break;
+	default:
+		CompIR_Generic(inst);
+		break;
+	}
+}
+
+void PPCJitBackend::CompIR_VecArith(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Vec4Add:
+	case IROp::Vec4Sub:
+	case IROp::Vec4Slt:
+	case IROp::Vec4Sge:
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1) || !Vec4Aligned(inst.src2)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		VecLoad(V1, inst.src2);
+		switch (inst.op) {
+		case IROp::Vec4Add:
+			VADDFP(V2, V0, V1);
+			break;
+		case IROp::Vec4Sub:
+			VSUBFP(V2, V0, V1);
+			break;
+		case IROp::Vec4Slt:
+			// b > a is a < b; VCMP*FP is false when unordered, like the interpreter's <.
+			VCMPGTFP(V2, V1, V0);
+			VecLoadConst(V3, vec4One);
+			VAND(V2, V2, V3);
+			break;
+		case IROp::Vec4Sge:
+			VCMPGEFP(V2, V0, V1);
+			VecLoadConst(V3, vec4One);
+			VAND(V2, V2, V3);
+			break;
+		default:
+			_assert_msg_(false, "unreachable");
+			break;
+		}
+		VecStore(V2, inst.dest);
+		break;
+	case IROp::Vec4Neg:
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		VecLoadConst(V1, signBits);
+		VXOR(V2, V0, V1);
+		VecStore(V2, inst.dest);
+		break;
+	case IROp::Vec4Abs:
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		VecLoadConst(V1, noSignMask);
+		VAND(V2, V0, V1);
+		VecStore(V2, inst.dest);
+		break;
+	default:
+		CompIR_Generic(inst);
+		break;
+	}
+}
+
+void PPCJitBackend::CompIR_VecHoriz(IRInst inst) {
+	switch (inst.op) {
+	case IROp::Vec4VfpuDot:
+		// Call the bit-exact PSP dot product directly instead of going through
+		// IRInterpret for the single IR instruction.
+		ADDI(R3, CTXREG, (s32)(OFF_F + (size_t)inst.src1 * 4));
+		ADDI(R4, CTXREG, (s32)(OFF_F + (size_t)inst.src2 * 4));
+		CallCpp((const void *)&vfpu_dot);
+		ADDI(R12, CTXREG, (s32)(OFF_F + (size_t)inst.dest * 4));
+		STFS(F1, R12, 0);
+		break;
+	case IROp::Vec4VfpuMultiDot:
+		ADDI(R3, CTXREG, (s32)(OFF_F + (size_t)inst.dest * 4));
+		ADDI(R4, CTXREG, (s32)(OFF_F + (size_t)inst.src1 * 4));
+		ADDI(R5, CTXREG, (s32)(OFF_F + (size_t)inst.src2 * 4));
+		LI(R6, IRMULTIDOT_TERMS(inst.constant));
+		LI(R7, (inst.constant & IRMULTIDOT_TRANSPOSED) != 0 ? 1 : 0);
+		CallCpp((const void *)&vfpu_multi_dot);
+		break;
+	default:
+		CompIR_Generic(inst);
+		break;
+	}
+}
 
 // ---- Native exits + block linking (#3) ----
 

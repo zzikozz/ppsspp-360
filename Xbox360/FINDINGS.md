@@ -925,3 +925,129 @@ Builds run in WSL Ubuntu: `cmake --build build-xbox360 --target <t> -j8`
   mitigation). Prime suspect now: guest arena placement vs heap growth when
   Memory::Init runs late. All bisect disables reverted in ui64 clean build;
   crash still open.
+
+- Sonic Rivals race rendering (open): race 3D scene never reaches the screen.
+  Presented image keeps the blue loading art with stacked "Loading. / Get
+  Ready / 3 / 2 / 1 / Go!" text, while HUD draws (timer, coin, characters)
+  look fine. Instrumented run (log ~19:45, 89MB; dumps in run-ui):
+  - Depal confirmed correct: 3 passes per frame, distinct CLUTs (R ramp
+    6d908bec s0 @08b4e450, G af93e9b3 s8 @08b4e860, B e0488315 s16 @08b4ec70),
+    120 tiles each; generated shaders sample index.r/g/b with 255/256 scale.
+    Red-tint theory dead. No GE clears during the race (only 9 startup clears);
+    display binds use load-op KEEP (act=0/0/0). copyfb/blitfb never called.
+  - FBO map: 0x42dab8=04000000 display A, 0x96ce70=04044000 display B,
+    0x409370=040cc000 scene, 0xeba430=04154000 (256x272),
+    0x12ce7f98=04176000 (128x272), 0x12eb2ec0=04180000 (64x272),
+    0xe3f4f0=depal temp.
+  - Frame dumps at 4260 (same means 3660-4260): tgt0 = scene 040cc000 holds
+    the real race 3D scene (green track, Sonic, waterfall, enemy/rings,
+    mean RGB ~40,94,46); tgt3 (04154000) shows the scene in its upper part.
+    tgt1 = display A 04000000 and v4x_swap_4260 show stale loading art +
+    stacked "Loading.Get Go!ady." + HUD (0:44.31, 2). tgt2 = depal temp.
+  - Composite still runs every flip: latest logged flip 2018 has 3 depal
+    passes x120 tiles; per flip order is DISP (alternating 04000000/04044000)
+    then DEPAL, composite targets display A 0x42dab8 (texFmt=7 CLUT32, pass1
+    replace, passes 2/3 additive). Frame 4260 sequence: scene 0x409370
+    FBSwitch -> display A 0x42dab8 FBSwitch -> depal temp 0xe3f4f0 Depal clear
+    act=2/2/2 -> sample scene -> display A ApplyTextureFramebuffer act=0/0/0.
+    Latest v4xstats (flip 1975): draws=3828 verts=63016 disp=0x96ce70
+    cur=0x409370 off=289.
+  - Superseded "scene stays stale / race 3D never renders": race 3D now
+    confirmed in 040cc000; fault is downstream in composite/display/present.
+  - blendEnable=false handling was ruled out (force-all-replace diagnostic
+    still stacked, reverted); small "ONE/ZERO when blend disabled" workaround
+    kept in thin3d_v4x.cpp; V4X_CACHE_VERSION bumped to 2 for the pipeline ID
+    cache layout change. ProjectVertices() GE raster-offset fix kept.
+  - All diagnostics TEMP-DIAG; unrelated PPC JIT / VertexDecoderPPC work left
+    untouched.
+
+## TODO: settings parity with PC (options availability)
+
+Priority plan for exposing all PC options on Xbox 360. Reality check first:
+the settings UI is shared code with no XBOX360 gating, so most options already
+flow through the ini; the gaps are boot-forced values, SYSPROP stubs and
+missing PPC backends.
+
+- P0 (persistence loop): verify menu change -> clean exit
+  (`System_MakeRequest(EXIT_APP)` -> `g_quitRequested` -> `NativeShutdown` ->
+  `g_Config.Save("NativeShutdown")`) -> `ppsspp/PSP/SYSTEM/ppsspp.ini`
+  written -> applied next boot. Smoke tests kill the process, so the ini has
+  never been written yet; persistence is code-verified, not yet run-verified.
+- P1 (un-force safe UI-only settings): display layout stretch/scale forced in
+  `Xbox360/main.cpp` -> make stretch the XBOX360 *default* instead of forced;
+  ButtonPreference (default Cross) verify via P0.
+- P2 (un-force but test hardware consequences): iInternalResolution forced 1x
+  -> un-force, clamp menu choices (test 2x); iAudioPlaybackMode forced
+  CLASSIC_PITCH -> GRANULAR needs frontend audio work + lag-sync testing;
+  CPU core is ini-selectable already but defaults to IR interpreter
+  (`DefaultCpuCore()` excludes PPC), expose after PPC JIT stability check.
+- P3 (platform features, assess): rumble (`System_Vibrate` stub -> XInput
+  rumble), on-screen text input (`SYSPROP_HAS_TEXT_INPUT_DIALOG=false`),
+  OS file browsers/HTTPS/clipboard (internal browsers cover the real cases;
+  leave off).
+- Never: GPU backend (only VULKAN4XENON exists, pinned in Config.cpp),
+  bAllowXInput (only pad path, keep forced true), fixed 1280x720 display.
+
+## TODO (next project): PPC vertex decoder JIT
+
+The vertex decoder JIT has no PPC backend: `GPU/CMakeLists.txt` builds
+Arm/Arm64/x86/RISCV/LoongArch decoder JITs only, and
+`GPU/Common/VertexDecoderCommon.cpp` selects per-arch with no PPC case.
+Xbox 360 currently forces it off twice (`Xbox360/main.cpp` config and
+`UI/EmuScreen.cpp` ProcessGameBoot) and decodes vertices with the scalar /
+handwritten path, which is a likely hot loop on Xenon (see perf notes:
+decode/skin hot loops are scalar PPC).
+
+Work needed, roughly in order:
+1. Port a PPC64 (Xenon, big-endian) vertex decoder JIT backend modeled on
+   the Arm64/x86 ones: `VERTEXDECODER_JIT_BACKEND` selection in
+   `VertexDecoderCommon.cpp`, new `VertexDecoderPPC.cpp` with the JIT step
+   functions (weights/skin, texcoords, normals, colors, positions, morph,
+   through modes), register in `GPU/CMakeLists.txt` + the other build files
+   (vcxproj etc. per HLEModules-style rules for new GPU files).
+2. BE care: Xenon is big-endian - loads/stores in the JIT must match the
+   existing BE handling (`COMMON_BIG_ENDIAN` paths in VertexDecoderCommon).
+3. CPU-equivalence style testing: every decoder step vs the scalar decoder
+   over randomized inputs (the Arm64 backend is the pattern to copy tests
+   from); then in-emulator A/B on Daxter/ACB with
+   `bVertexDecoderJit` on/off (frame time + v4xframe logs).
+4. Only then remove the two XBOX360 forces and consider making it the
+   default; keep the scalar fallback for unsupported step combos.
+
+Also open from the settings-parity P2: does the PPC *MIPS* JIT
+(Core/MIPS/PPCJit) hold up under long sessions - it is ini-selectable today
+but the default stays IR interpreter until verified.
+
+## 2026-12-22 - VMX (AltiVec) VFPU lowering in the PPC IR JIT
+
+Emitters (Common/PPCEmitter.h): the VMX section was unverified. Every
+instruction was checked against powerpc-xsdk-elf-gcc -mcpu=cell -maltivec
+and executed under QEMU (tests/ppc_qemu, now 46 checks). Added the float
+forms the JIT uses (vaddfp/vsubfp/vmaxfp/vminfp/vcmpeqfp/vcmpgtfp/vcmpgefp
+and vandc). The QEMU harness needs `-cpu power7`: the `970` model has no
+VMX, and process entry gives an 8-aligned stack, so start.S now aligns r1
+to 16 (LVX/STVX require it).
+
+PPC asm trap: for LVX/STVX only `rA = 0` is a literal zero. `rB = r0`
+adds r0's value, which is whatever earlier code left there (MFLR and
+others write it). Use `LVX(vd, R0, base)` / `STVX(vd, R0, base)`.
+
+JIT (Core/MIPS/PPC/PPCJit.cpp):
+- MIPSState f/v is now 16-byte aligned (alignas(16)); f/v are contiguous,
+  so a Vec4 operand at a register number that is a multiple of 4 is a
+  16-byte aligned EA. IRCompVFPU's IsVec4() already requires that, so the
+  main paths qualify; unaligned temps fall back to the interpreter.
+- VMX lowering for Vec4Mov, Vec4Init, Vec4Add, Vec4Sub, Vec4Slt, Vec4Sge,
+  Vec4Neg, Vec4Abs.
+- Vec4VfpuDot / Vec4VfpuMultiDot call vfpu_dot()/vfpu_multi_dot() directly
+  instead of going through IRInterpret for the single instruction.
+- Shared Vec4 constants moved from IRInterpreter.cpp's statics to extern
+  declarations (vec4InitValues, signBits, noSignMask).
+
+Caveats: VMX float arithmetic follows the VSCR denormal mode and VMX NaN
+rules, while the interpreter uses the scalar FPU; results can differ for
+denormals and NaN payloads. Vec4Mul/Vec4Scale are left out (no plain VMX
+float multiply; vmaddfp with a zero addend changes the sign of zero),
+Vec4Min/Max need vfpu_minmax_key semantics, Vec4Div has no vector divide,
+and Shuffle/Blend need VPERM tables. The JIT half is console-testable
+only (Xenia cannot run the PPC JIT).

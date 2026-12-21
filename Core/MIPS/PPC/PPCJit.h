@@ -83,6 +83,12 @@ private:
 	void StoreGPR(u8 dst, PPCGen::PPCReg src);
 	void EmitGuestPtr(PPCGen::PPCReg dst, u8 src1, u32 constant);
 
+	// VMX helpers for the Vec4 ops (PPCJit.cpp).
+	bool Vec4Aligned(u8 reg) const { return (reg & 3) == 0; }
+	void VecLoad(PPCGen::PPCVRReg vd, u8 reg);
+	void VecStore(PPCGen::PPCVRReg vd, u8 reg);
+	void VecLoadConst(PPCGen::PPCVRReg vd, const void *addr);
+
 	void BranchAbs(const u8 *target) {
 		PPCGen::FixupBranch b = B();
 		SetJumpTargetTo(b, target);
@@ -112,7 +118,7 @@ private:
 	void CompIR_Breakpoint(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_CondAssign(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_CondStore(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Div(IRInst inst) override { CompIR_Generic(inst); }
+	void CompIR_Div(IRInst inst) override;
 	void CompIR_FArith(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_FAssign(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_FCompare(IRInst inst) override { CompIR_Generic(inst); }
@@ -127,15 +133,15 @@ private:
 	void CompIR_Interpret(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_KernelLoadStore(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_LoadShift(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_Mult(IRInst inst) override { CompIR_Generic(inst); }
+	void CompIR_Mult(IRInst inst) override;
 	void CompIR_RoundingMode(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_StoreShift(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_System(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_Transfer(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_ValidateAddress(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_VecArith(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_VecAssign(IRInst inst) override { CompIR_Generic(inst); }
-	void CompIR_VecHoriz(IRInst inst) override { CompIR_Generic(inst); }
+	void CompIR_VecArith(IRInst inst) override;
+	void CompIR_VecAssign(IRInst inst) override;
+	void CompIR_VecHoriz(IRInst inst) override;
 	void CompIR_VecLoad(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_VecPack(IRInst inst) override { CompIR_Generic(inst); }
 	void CompIR_VecStore(IRInst inst) override { CompIR_Generic(inst); }

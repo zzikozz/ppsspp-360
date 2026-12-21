@@ -7,6 +7,12 @@
 class MIPSState;
 struct IRInst;
 
+// Vec4 constants shared with the native backends (they are 16-byte aligned, so a
+// backend's vector loads can read them directly).
+extern const float vec4InitValues[8][4];
+extern const u32 signBits[4];
+extern const u32 noSignMask[4];
+
 u32 IRRunBreakpoint(u32 pc);
 u32 IRRunMemCheck(u32 pc, u32 addr);
 // A LoadKernel*/StoreKernel* (op) to an address the native JITs don't access directly: a hardware

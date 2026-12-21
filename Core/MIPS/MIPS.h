@@ -208,8 +208,10 @@ public:
 
 	// MUST start with r and be followed by f, v, and t!
 	u32 r[32];
+	// f is aliased as the first 32 entries of v below (see the layout comment on t), so f/v
+	// share one 16-byte aligned register file for the VMX VFPU lowering.
 	union {
-		float f[32];
+		alignas(16) float f[32];
 		u32 fi[32];
 		int fs[32];
 	};

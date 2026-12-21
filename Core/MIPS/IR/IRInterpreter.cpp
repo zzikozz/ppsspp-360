@@ -32,7 +32,7 @@
 #define mips mips
 #endif
 
-alignas(16) static const float vec4InitValues[8][4] = {
+alignas(16) const float vec4InitValues[8][4] = {
 	{ 0.0f, 0.0f, 0.0f, 0.0f },
 	{ 1.0f, 1.0f, 1.0f, 1.0f },
 	{ -1.0f, -1.0f, -1.0f, -1.0f },
@@ -42,11 +42,11 @@ alignas(16) static const float vec4InitValues[8][4] = {
 	{ 0.0f, 0.0f, 0.0f, 1.0f },
 };
 
-alignas(16) static const uint32_t signBits[4] = {
+alignas(16) const uint32_t signBits[4] = {
 	0x80000000, 0x80000000, 0x80000000, 0x80000000,
 };
 
-alignas(16) static const uint32_t noSignMask[4] = {
+alignas(16) const uint32_t noSignMask[4] = {
 	0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF,
 };
 

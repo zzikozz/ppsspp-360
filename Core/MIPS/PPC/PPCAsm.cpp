@@ -41,9 +41,9 @@ static constexpr PPCReg SCRATCH2 = R4;
 static constexpr int DISPATCHER_FRAME = 128;
 
 // Nonvolatiles saved in our frame. Xenon saves LR at 4(r1); caller LR at size+4(r1).
-static constexpr int SAVE_R14_OFF = 16;   // r14..r29 at 16..75 (PPCRegCache); r30/r31 at 76/80
-static constexpr int SAVE_R30_OFF = 76;
-static constexpr int SAVE_R31_OFF = 80;
+static constexpr int SAVE_R14_OFF = 16;   // r14..r29 at 16..76; r30/r31 at 80/84
+static constexpr int SAVE_R30_OFF = 80;
+static constexpr int SAVE_R31_OFF = 84;
 static constexpr int CACHED_REG_BASE = 14;
 static constexpr int CACHED_REG_COUNT = 16;  // r14..r29
 
