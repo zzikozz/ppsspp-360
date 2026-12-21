@@ -28,10 +28,13 @@
 // like launching with a file argument on other platforms.
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <string_view>
@@ -71,6 +74,53 @@ extern "C" {
 #include "Common/VR/PPSSPPVR.h"
 
 #include "Xbox360/Xbox360Vulkan4XenonContext.h"
+
+// --- Memory diagnostics (always on while chasing the psp-sh crash) ---
+
+static void XboxLogMemoryStats(const char *tag) {
+	MM_QUERY_STATISTICS_RESULT stats = {};
+	stats.size = sizeof(stats);
+	const NTSTATUS status = MmQueryStatistics(&stats);
+	if (!NT_SUCCESS(status)) {
+		xsdk_log_write("MEMSTAT %s: MmQueryStatistics failed 0x%08X", tag, (unsigned)status);
+		return;
+	}
+	const MM_QUERY_STATISTICS_SECTION &title = stats.title;
+	const MM_QUERY_STATISTICS_SECTION &system = stats.system;
+	constexpr uint32_t kPage = 4096;
+	xsdk_log_write("MEMSTAT %s: title avail=%u pages (%u MB) phys=%u img=%u heap=%u pool=%u stack=%u virtual=%u pt=%u cache=%u | sys avail=%u phys=%u | total=%u kern=%u",
+		tag,
+		title.available_pages, (unsigned)(((uint64_t)title.available_pages * kPage) >> 20),
+		title.physical_pages, title.image_pages, title.heap_pages, title.pool_pages, title.stack_pages,
+		title.virtual_pages, title.page_table_pages, title.cache_pages,
+		system.available_pages, system.physical_pages,
+		stats.total_physical_pages, stats.kernel_pages);
+}
+
+static void *XboxNewOrFail(size_t size, bool nothrow) {
+	void *ptr = std::malloc(size ? size : 1);
+	if (ptr) {
+		if (size >= 4 * 1024 * 1024) {
+			static std::atomic<unsigned> bigAllocs{0};
+			const unsigned n = bigAllocs.fetch_add(1) + 1;
+			if (n <= 64) {
+				xsdk_log_write("BIGALLOC #%u size=%u (%u MB)", n, (unsigned)size, (unsigned)(size >> 20));
+			}
+		}
+		return ptr;
+	}
+	xsdk_log_write("NEWFAIL size=%u (%u KB) nothrow=%d", (unsigned)size, (unsigned)(size >> 10), (int)nothrow);
+	XboxLogMemoryStats("newfail");
+	if (nothrow) {
+		return nullptr;
+	}
+	throw std::bad_alloc();
+}
+
+void *operator new(size_t size) { return XboxNewOrFail(size, false); }
+void *operator new[](size_t size) { return XboxNewOrFail(size, false); }
+void *operator new(size_t size, const std::nothrow_t &) noexcept { return XboxNewOrFail(size, true); }
+void *operator new[](size_t size, const std::nothrow_t &) noexcept { return XboxNewOrFail(size, true); }
 
 static bool g_quitRequested = false;
 
@@ -540,6 +590,7 @@ static void StartWebDebugger() {
 
 int main(int argc, char *argv[]) {
 	xsdk_log_write("PPSSPP Xbox360 (xsdk+vulkan4xenon) UI frontend starting");
+	XboxLogMemoryStats("entry");
 	for (int i = 0; i < 4; i++) {
 		g_pads[i].checkDelayUpdates = i;
 	}
@@ -560,6 +611,7 @@ int main(int argc, char *argv[]) {
 	File::CreateDir(Path("game:/ppsspp/tmp"));
 	File::CreateDir(Path("game:/ppsspp/PSP"));
 	File::CreateDir(Path("game:/ppsspp/PSP/SAVEDATA"));
+	File::CreateDir(Path("game:/ppsspp/PSP/SYSTEM"));
 
 	// boot.ini names an ISO to boot directly; without it, the game browser opens.
 	// Debug flavor only: the release build always opens the UI.
@@ -628,22 +680,23 @@ int main(int argc, char *argv[]) {
 	xsdk_log_set_dbgprint(false);
 	g_Config.bEnableLogging = true;
 	g_logManager.SetAllLogLevels(LogLevel::LWARNING);
+	XboxLogMemoryStats("boot");
 
-	// Forced Xbox 360 config that the loaded ini must not override. The GPU
-	// backend itself is enforced in Config.cpp (VULKAN4XENON, like D3D11 on
-	// UWP); CPU core, including the PPC JIT, comes from the ini as usual.
-	g_Config.iInternalResolution = 1;
-	g_Config.bVertexDecoderJit = false;
-	// Granular audio sync is untested on this frontend; keep the classic
-	// pitch resampler path that Xbox360/audio.cpp was built around.
-	g_Config.iAudioPlaybackMode = (int)AudioSyncMode::CLASSIC_PITCH;
-	// Stretch PSP 480x272 output to fill the 720p backbuffer.
-	g_Config.displayLayoutLandscape.bDisplayStretch = true;
-	g_Config.displayLayoutLandscape.bDisplayIntegerScale = false;
-	g_Config.displayLayoutLandscape.fDisplayScale = 1.0f;
-	g_Config.displayLayoutLandscape.fDisplayOffsetX = 0.5f;
-	g_Config.displayLayoutLandscape.fDisplayOffsetY = 0.5f;
-	((DisplayLayoutConfig &)g_Config.displayLayoutPortrait).bDisplayStretch = true;
+	// Safety clamp (not a force): internal resolution. Auto (0) means native
+	// panel resolution on other platforms, which is far too much framebuffer
+	// and bandwidth here, so map it to 1x; cap explicit choices at 2x (the
+	// settings menu hides higher ones). Everything else - display layout,
+	// audio sync mode, CPU core including the PPC JIT - comes from the
+	// ini/settings, with Xbox 360 defaults registered in Core/Config.cpp.
+	// The GPU backend stays enforced in Config.cpp (VULKAN4XENON, like
+	// D3D11 on UWP), and the vertex decoder JIT has no PPC backend yet (see
+	// FINDINGS.md), so EmuScreen keeps it off regardless of this config.
+	if (g_Config.iInternalResolution == 0) {
+		g_Config.iInternalResolution = 1;
+	} else if (g_Config.iInternalResolution > 2) {
+		xsdk_log_write("V4XUI: clamping iInternalResolution %d to 2 (Xbox 360 limit)", g_Config.iInternalResolution);
+		g_Config.iInternalResolution = 2;
+	}
 
 	g_display.pixel_xres = 1280;
 	g_display.pixel_yres = 720;
@@ -685,9 +738,33 @@ int main(int argc, char *argv[]) {
 		PollPads();
 		NativeFrame(graphicsContext);
 		++frameCount;
+		if (frameCount % 300 == 0) {
+			char tag[32];
+			snprintf(tag, sizeof(tag), "frame %llu", (unsigned long long)frameCount);
+			XboxLogMemoryStats(tag);
+		}
 #if PPSSPP_TEMP_DIAG
 		if (frameCount % 600 == 0) {
 			xsdk_log_write("V4XUI: host frame %llu uiState=%d", (unsigned long long)frameCount, (int)GetUIState());
+		}
+		// TEMP-DIAG P0 persistence test (remove after verification): at frame
+		// 1200, log the effective settings. If game:/ppsspp/p0test.marker
+		// exists, consume it, change two settings and exit cleanly, so
+		// NativeShutdown's config save is exercised end to end.
+		if (frameCount == 1200) {
+			xsdk_log_write("TEMP-DIAG P0TEST values res=%d audio=%d stretch=%d integerScale=%d scale=%.2f",
+				g_Config.iInternalResolution, g_Config.iAudioPlaybackMode,
+				(int)g_Config.displayLayoutLandscape.bDisplayStretch,
+				(int)g_Config.displayLayoutLandscape.bDisplayIntegerScale,
+				(double)g_Config.displayLayoutLandscape.fDisplayScale);
+			const Path marker("game:/ppsspp/p0test.marker");
+			if (File::Exists(marker)) {
+				File::Delete(marker);
+				g_Config.iInternalResolution = 2;
+				g_Config.iAudioPlaybackMode = (int)AudioSyncMode::GRANULAR;
+				xsdk_log_write("TEMP-DIAG P0TEST marker: set res=2 audio=GRANULAR, exiting cleanly");
+				System_MakeRequest(SystemRequestType::EXIT_APP, 0, "", "", 0, 0);
+			}
 		}
 #endif
 	}
