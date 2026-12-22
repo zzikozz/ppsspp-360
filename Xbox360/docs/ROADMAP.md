@@ -191,3 +191,22 @@ Parked while the console is off, then:
   `UNIFORM_BUFFER_DYNAMIC` binding and a per-frame UBO arena (256-byte slices).
 - 2026-12-22 (Xenia): user reports loading a savestate shows an error; need
   the exact dialog text, slot and log from the failing attempt to diagnose.
+- 2026-12-22 (console, IR JIT): the new `PERF loopsplit`, `gecmd`, `btsplit`
+  and `btupload` splits ran on Silent Hill. In gameplay (rec ~22 ms) the CPU
+  core was ~11.6 ms and GE processing ~10 ms. The GE time was almost all one
+  block transfer a frame (`GE_CMD_TRANSFERSTART` 9.6 of 10.1 ms; all 420 draw
+  commands together 0.11 ms). Inside it, the texture upload read the staging
+  buffer back from the GPU's write-combined memory at ~80 MB/s. Asking for the
+  driver's CPU-cached memory type instead took the upload submit from 6.35 to
+  0.30 ms, the transfer from 9.6 to 3.5 ms, and Silent Hill from ~39 to ~52 fps.
+- 2026-12-22 (Xenia, interpreter): post shader survey, one shader at a time.
+  Working: FakeReflections, Bloom, Scanlines, UpscaleSpline36,
+  UpscaleSharpBilinear, FSR-RCAS. Failing in xost (or the shader): FXAA, CRT,
+  Natural, NaturalA, Vignette, BloomNoBlur, Sharpen, Cartoon, 4xHqGLSL, AAColor,
+  UpscaleBicubic, 5xBR-lv2, VideoSmoothingAA, SSAA(Gauss), ColorCorrection,
+  PSPColor, RedBlue, SideBySide, LCDPersistence. Untested (timeout): 5xBR,
+  FSR-EASU.
+- 2026-12-22 (console, IR JIT): one run hung before the first frame (log ended
+  after the first movie's semaID line, no watchdog lines after it); one earlier
+  run crashed with `0xC000001D` at a JIT address. Neither reproduced in the runs
+  around them; the fault handler is in place to capture the next one.
