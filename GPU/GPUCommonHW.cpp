@@ -15,6 +15,8 @@
 #include "GPU/Common/TextureCacheCommon.h"
 #include "GPU/Common/FramebufferManagerCommon.h"
 
+#include "Common/GPU/Vulkan4Xenon/V4XProfile.h"
+
 struct CommonCommandTableEntry {
 	uint8_t cmd;
 	uint8_t flags;
@@ -838,7 +840,7 @@ void GPUCommonHW::FastRunLoop(DisplayList &list) {
 		if (diff == 0) {
 			if (info.flags & FLAG_EXECUTE) {
 				downcount = dc;
-				(this->*info.func)(op, diff);
+				V4X_PROFILE_CMDTIME(cmd, (this->*info.func)(op, diff));
 				dc = downcount;
 			}
 		} else {
@@ -849,7 +851,7 @@ void GPUCommonHW::FastRunLoop(DisplayList &list) {
 			gstate.cmdmem[cmd] = op;
 			if (flags & (FLAG_EXECUTE | FLAG_EXECUTEONCHANGE)) {
 				downcount = dc;
-				(this->*info.func)(op, diff);
+				V4X_PROFILE_CMDTIME(cmd, (this->*info.func)(op, diff));
 				dc = downcount;
 			} else {
 				uint64_t dirty = flags >> 8;
@@ -1508,8 +1510,11 @@ void GPUCommonHW::Execute_Spline(u32 op, u32 diff) {
 }
 
 void GPUCommonHW::Execute_BlockTransferStart(u32 op, u32 diff) {
-	drawEngineCommon_->FlushQueuedDepth();
-	Flush();
+	{
+		V4X_PROFILE_SCOPE(V4XProfile::g_frame.btPreMs);
+		drawEngineCommon_->FlushQueuedDepth();
+		Flush();
+	}
 
 	PROFILE_THIS_SCOPE("block");  // don't include the flush in the profile, would be misleading.
 

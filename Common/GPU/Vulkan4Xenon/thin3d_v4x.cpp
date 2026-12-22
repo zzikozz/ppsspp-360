@@ -926,11 +926,14 @@ public:
 		if (size >= (size_t)4 * 1024 * 1024) { xsdk_log_write("V4X: UploadTexture %dx%d size=%zu", w, h, size); }
 #endif
 		VkBuffer staging = VK_NULL_HANDLE; VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+		const double _stageStart = time_now_d();
 		VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = size; bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 		if (vkCreateBuffer(device_, &bi, nullptr, &staging) != VK_SUCCESS) { xsdk_log_write("V4X: UploadTexture vkCreateBuffer failed %dx%d size=%zu", w, h, size); return; }
 		VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(device_, staging, &req);
 		VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size;
-		ai.memoryTypeIndex = FindMemoryType(physicalDevice_, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+		// Cached memory when the driver has it: the CPU reads the staging data back at replay, and
+		// the GPU's write-combined memory is slow to read (~80 MB/s for a 480x272 upload).
+		ai.memoryTypeIndex = FindMemoryType(physicalDevice_, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
 		if (vkAllocateMemory(device_, &ai, nullptr, &stagingMem) != VK_SUCCESS) { xsdk_log_write("V4X: UploadTexture vkAllocateMemory failed %dx%d size=%zu req=%llu typeBits=%x", w, h, size, (unsigned long long)req.size, req.memoryTypeBits); vkDestroyBuffer(device_, staging, nullptr); return; }
 		vkBindBufferMemory(device_, staging, stagingMem, 0);
 		void *mapped = nullptr; vkMapMemory(device_, stagingMem, 0, size, 0, &mapped);
@@ -938,12 +941,15 @@ public:
 		if (srcStride == w * tb) { memcpy(mapped, data, size); }
 		else { for (int y = 0; y < h; y++) memcpy((uint8_t *)mapped + (size_t)w * tb * y, data + (size_t)srcStride * y, (size_t)w * tb); }
 		vkUnmapMemory(device_, stagingMem);
+		V4XProfile::g_frame.btStageMs += (time_now_d() - _stageStart) * 1000.0;
+		const double _submitStart = time_now_d();
 		VkCommandBuffer cmd = BeginImmediate();
 		TransitionImage(cmd, t->image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 		VkBufferImageCopy region{}; region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; region.imageExtent = {(uint32_t)w, (uint32_t)h, 1};
 		vkCmdCopyBufferToImage(cmd, staging, t->image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 		TransitionImage(cmd, t->image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		SubmitUpload(cmd, staging, stagingMem);
+		V4XProfile::g_frame.btSubmitMs += (time_now_d() - _submitStart) * 1000.0;
 	}
 	void TransitionImage(VkCommandBuffer cmd, VkImage image, VkImageLayout oldL, VkImageLayout newL) {
 		VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -1965,6 +1971,47 @@ public:
 				xsdk_log_write("PERF recsplit emu=%.2f present=%.2f copy=%.2f ui=%.2f rest=%.2f ms",
 					pc.emuMs / frames, pc.presentMs / frames, pc.copyMs / frames, pc.uiMs / frames,
 					(diagRecord_ * 1000.0 - timedMs) / frames);
+				// Inside emu: the CPU core (JIT/interpreter/HLE, minus GE) against GE processing.
+				// ProcessDLQueue is timed itself, since sceGe HLE calls it from inside the CPU run.
+				xsdk_log_write("PERF loopsplit cpu=%.2f ge=%.2f rest=%.2f ms",
+					(pc.cpuMs - pc.geMs) / frames, pc.geMs / frames, (pc.emuMs - pc.cpuMs) / frames);
+				// What the GE ran, by command: the fast run loop times each executed command.
+				{
+					constexpr int NUM_TOP = 5;
+					int topCmd[NUM_TOP] = {};
+					double topMs[NUM_TOP] = {};
+					double timedMs = 0.0;
+					for (int i = 0; i < 256; i++) {
+						const double ms = V4XProfile::g_geCmdMs[i];
+						timedMs += ms;
+						if (ms <= 0.0)
+							continue;
+						for (int slot = 0; slot < NUM_TOP; slot++) {
+							if (ms > topMs[slot]) {
+								for (int k = NUM_TOP - 1; k > slot; k--) {
+									topMs[k] = topMs[k - 1];
+									topCmd[k] = topCmd[k - 1];
+								}
+								topMs[slot] = ms;
+								topCmd[slot] = i;
+								break;
+							}
+						}
+					}
+					xsdk_log_write("PERF gecmd timed=%.2f of ge=%.2f ms", timedMs / frames, pc.geMs / frames);
+					for (int slot = 0; slot < NUM_TOP && topMs[slot] > 0.0; slot++) {
+						xsdk_log_write("PERF gecmd %02X: %.2f ms, %u cmds", topCmd[slot], topMs[slot] / frames, V4XProfile::g_geCmdCount[topCmd[slot]]);
+					}
+				}
+				// The block transfer's phases, when one ran (it's the bulk of the GE time here).
+				// after is nested in copy's block, so copy is shown without it.
+				if (pc.btPreMs + pc.btBeforeMs + pc.btCopyMs + pc.btAfterMs > 0.0) {
+					const double copyOnly = pc.btCopyMs > pc.btAfterMs ? pc.btCopyMs - pc.btAfterMs : 0.0;
+					xsdk_log_write("PERF btsplit pre=%.2f before=%.2f copy=%.2f after=%.2f ms",
+						pc.btPreMs / frames, pc.btBeforeMs / frames, copyOnly / frames, pc.btAfterMs / frames);
+					xsdk_log_write("PERF btupload tex=%.2f draw=%.2f rebind=%.2f stage=%.2f submit=%.2f ms",
+						pc.btDpTexMs / frames, pc.btDpDrawMs / frames, pc.btDpRebindMs / frames, pc.btStageMs / frames, pc.btSubmitMs / frames);
+				}
 				V4XProfile::ResetFrame();
 			}
 			diagBeginAcquire_ = diagBeginWait_ = diagBeginReset_ = 0;

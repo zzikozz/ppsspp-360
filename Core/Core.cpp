@@ -53,6 +53,10 @@
 #include "GPU/GPU.h"
 #include "GPU/GPUCommon.h"
 
+// Lightweight CPU/GE split of the emulation time on the Xbox 360 (PERF loopsplit).
+// The instrumentation compiles away on other platforms.
+#include "Common/GPU/Vulkan4Xenon/V4XProfile.h"
+
 // Step command to execute next
 static std::mutex g_stepMutex;
 
@@ -435,6 +439,8 @@ void Core_RunLoopUntil(u64 globalticks) {
 			break;
 		}
 		case CORE_RUNNING_CPU:
+		{
+			V4X_PROFILE_SCOPE(V4XProfile::g_frame.cpuMs);
 			mipsr4k.RunLoopUntil(globalticks);
 			if (coreState == CORE_RUNNING_CPU) {
 				// If we are still running, we must have reached the end of a frame.
@@ -449,6 +455,7 @@ void Core_RunLoopUntil(u64 globalticks) {
 				coreState = CORE_STEPPING_CPU;
 			}
 			break;  // Will loop around to go to RUNNING_GE or NEXTFRAME, which will exit.
+		}
 		case CORE_RUNNING_GE:
 			switch (gpu->ProcessDLQueue()) {
 			case DLResult::DebugBreak:

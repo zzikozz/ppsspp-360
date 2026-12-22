@@ -39,6 +39,8 @@
 #include "GPU/Debugger/Record.h"
 #include "GPU/Debugger/Stepping.h"
 
+#include "Common/GPU/Vulkan4Xenon/V4XProfile.h"
+
 bool __KernelIsDispatchEnabled();
 
 void GPUCommon::Flush() {
@@ -955,6 +957,7 @@ inline void GPUCommon::UpdateState(GPURunState state) {
 
 // This is now called when coreState == CORE_RUNNING_GE, in addition to from the various sceGe commands.
 DLResult GPUCommon::ProcessDLQueue() {
+	V4X_PROFILE_SCOPE(V4XProfile::g_frame.geMs);
 	if (!resumingFromDebugBreak_) {
 		startingTicks = CoreTiming::GetTicks(currentMIPS);
 		cyclesExecuted = 0;
@@ -2438,7 +2441,12 @@ void GPUCommon::DoBlockTransfer(u32 skipDrawReason) {
 	size_t tagSize = 0;
 
 	// Tell the framebuffer manager to take action if possible. If it does the entire thing, let's just return.
-	if (!framebufferManager_ || !framebufferManager_->NotifyBlockTransferBefore(dstBasePtr, dstStride, dstX, dstY, srcBasePtr, srcStride, srcX, srcY, width, height, bpp, skipDrawReason)) {
+	bool beforeHandled = false;
+	if (framebufferManager_) {
+		V4X_PROFILE_STMT(V4XProfile::g_frame.btBeforeMs, beforeHandled = framebufferManager_->NotifyBlockTransferBefore(dstBasePtr, dstStride, dstX, dstY, srcBasePtr, srcStride, srcX, srcY, width, height, bpp, skipDrawReason));
+	}
+	if (!beforeHandled) {
+		V4X_PROFILE_SCOPE(V4XProfile::g_frame.btCopyMs);
 		// Do the copy! (Hm, if we detect a drawn video frame (see below) then we could maybe skip this?)
 		// Can use GetPointerUnchecked because we checked the addresses above. We could also avoid them
 		// entirely by walking a couple of pointers...
@@ -2601,6 +2609,7 @@ void GPUCommon::DoBlockTransfer(u32 skipDrawReason) {
 		}
 
 		if (framebufferManager_) {
+			V4X_PROFILE_SCOPE(V4XProfile::g_frame.btAfterMs);
 			// Fixes Gran Turismo's funky text issue, since it overwrites the current texture.
 			textureCache_->Invalidate(dstBasePtr + (dstY * dstStride + dstX) * bpp, height * dstStride * bpp, GPU_INVALIDATE_HINT);
 			framebufferManager_->NotifyBlockTransferAfter(dstBasePtr, dstStride, dstX, dstY, srcBasePtr, srcStride, srcX, srcY, width, height, bpp, skipDrawReason);
