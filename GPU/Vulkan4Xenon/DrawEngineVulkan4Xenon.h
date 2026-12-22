@@ -145,6 +145,32 @@ private:
 
 	Draw::Pipeline *lastPipeline_ = nullptr;
 	VkDescriptorSet lastDs_ = VK_NULL_HANDLE;
+	// TEMP-DIAG (frame-by-frame slowdown): ms spent in Flush over the last 60 GE frames.
+	double diagFlushMs_ = 0;
+	// ... and its software-transform breakdown, in the same window.
+	double diagSwSetupMs_ = 0;
+	double diagSwXformMs_ = 0;
+	double diagSwPipeMs_ = 0;
+	double diagSwDrawMs_ = 0;
+	// Lightweight software-transform profile (V4X_PROFILE_SWSPLIT), same split over
+	// the last 60 GE frames, reported once per window as V4X swsplit.
+	double profFlushMs_ = 0;
+	double profPreTimeMs_ = 0;
+	double profHwMs_ = 0;
+	double profSwSetupMs_ = 0;
+	double profSwXformMs_ = 0;
+	double profSwPipeMs_ = 0;
+	double profSwDrawMs_ = 0;
+	double profSwOtherMs_ = 0;
+	double profTailMs_ = 0;
+	uint32_t profFlushes_ = 0;
+	uint32_t profHwDraws_ = 0;
+	uint32_t profSwDraws_ = 0;
+	uint32_t profSwSkips_ = 0;
+	uint32_t profSwClears_ = 0;
+	// TEMP-DIAG (Sonic Rivals composite): shader IDs of the last draw, for V4XFBDRAW.
+	uint64_t diagVsId_ = 0;
+	uint64_t diagFsId_ = 0;
 	// Descriptor-set reuse key: the set lastDs_ was written with (this frame).
 	bool dsCacheValid_ = false;
 	VkImageView dsCacheImg_[3] = {};

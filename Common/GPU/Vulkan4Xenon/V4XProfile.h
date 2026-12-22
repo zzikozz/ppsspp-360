@@ -1,0 +1,60 @@
+// Copyright (c) 2012- PPSSPP Project.
+
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 2.0 or later versions.
+
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License 2.0 for more details.
+
+// A copy of the GPL 2.0 should have been included with the program.
+// If not, see http://www.gnu.org/licenses/
+
+// Official git repository and contact information can be found at
+// https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+
+#pragma once
+
+#include "ppsspp_config.h"
+
+// Lightweight CPU-side frame breakdown for the Vulkan4Xenon backend, logged as
+// PERF recsplit next to PERF's rec total. Header-only inline counters, so the
+// instrumentation needs no build-file changes. This port runs the PSP CPU loop
+// inline on the main thread, so plain doubles are enough - no atomics, no locks.
+
+#if PPSSPP_PLATFORM(XBOX360)
+
+#include "Common/TimeUtil.h"
+
+namespace V4XProfile {
+
+struct FrameCounters {
+	double emuMs = 0.0;      // PSP_RunLoopWhileState: CPU emulation plus GE processing
+	double presentMs = 0.0;  // PrepareCopyDisplayToOutput + EndHostFrame
+	double copyMs = 0.0;     // CopyDisplayToOutput
+	double uiMs = 0.0;       // UI rendering
+};
+
+inline FrameCounters g_frame;
+
+inline void ResetFrame() {
+	g_frame = FrameCounters{};
+}
+
+}  // namespace V4XProfile
+
+// Times `stmt` into `field` (milliseconds).
+#define V4X_PROFILE_STMT(field, stmt) do { \
+	const double _v4xProfileStart = time_now_d(); \
+	stmt; \
+	(field) += (time_now_d() - _v4xProfileStart) * 1000.0; \
+} while (0)
+
+#else
+
+// Other platforms don't have the backend, so the instrumentation compiles away.
+#define V4X_PROFILE_STMT(field, stmt) stmt
+
+#endif

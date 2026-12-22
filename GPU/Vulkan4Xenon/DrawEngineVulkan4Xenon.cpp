@@ -30,6 +30,7 @@ extern "C" {
 #include "Common/Profiler/Profiler.h"
 
 #include "Common/Log.h"
+#include "Common/TimeUtil.h"
 #include "Common/GPU/Vulkan4Xenon/thin3d_v4x.h"
 
 // Temporary bring-up breadcrumb: only the first few draws are logged.
@@ -59,6 +60,12 @@ static void V4XDrawStep(const char *what) { (void)what; }
 // -DV4X_VERBOSE_DRAW_LOGS=1 to re-enable them for draw debugging.
 #ifndef V4X_VERBOSE_DRAW_LOGS
 #define V4X_VERBOSE_DRAW_LOGS 0
+#endif
+
+// Lightweight software-transform timing: one V4X swsplit line per 60 frames, kept
+// separate from the noisy PPSSPP_TEMP_DIAG dumps (which have their own log).
+#ifndef V4X_PROFILE_SWSPLIT
+#define V4X_PROFILE_SWSPLIT (!PPSSPP_TEMP_DIAG)
 #endif
 
 enum {
@@ -303,9 +310,6 @@ void DrawEngineVulkan4Xenon::BeginFrame() {
 	++frameCount_;
 	sampleFrame_ = V4X_VERBOSE_DRAW_LOGS != 0 &&
 		((frameCount_ % 60) == 0 || frameCount_ >= 2000);
-	// TEMP-DIAG (flicker): per-draw listings for the frames thin3d dumps, so a
-	// draw that disappears on one frame can be identified by its bounds.
-	sampleFrame_ = sampleFrame_ || (frameCount_ >= 600 && frameCount_ < 608);
 	// Descriptor sets are allocated per draw and consumed by this frame's single
 	// submission. They may only be reset after the previous submission completed,
 	// which the fence wait in the thin3d BeginFrame (called after this) guarantees
@@ -337,18 +341,52 @@ void DrawEngineVulkan4Xenon::EndFrame() {
 	stats_.pushVertexSpaceUsed = (int)((V4XPushBuffer *)pushVertex_)->GetUsedThisFrame();
 	stats_.pushIndexSpaceUsed = (int)((V4XPushBuffer *)pushIndex_)->GetUsedThisFrame();
 
+#if V4X_PROFILE_SWSPLIT
+	if ((frameCount_ % 60) == 0) {
+		xsdk_log_write("V4X swsplit f=%d flush=%.1f n=%u pre=%.1f hw=%.1f hwn=%u swS=%.1f swX=%.1f swP=%.1f swD=%.1f swn=%u swO=%.1f skp=%u clr=%u tail=%.1f ms",
+			(int)frameCount_, profFlushMs_, (unsigned)profFlushes_, profPreTimeMs_, profHwMs_, (unsigned)profHwDraws_,
+			profSwSetupMs_, profSwXformMs_, profSwPipeMs_, profSwDrawMs_, (unsigned)profSwDraws_, profSwOtherMs_,
+			(unsigned)profSwSkips_, (unsigned)profSwClears_, profTailMs_);
+		profFlushMs_ = profPreTimeMs_ = profHwMs_ = profSwSetupMs_ = profSwXformMs_ = profSwPipeMs_ = profSwDrawMs_ = profSwOtherMs_ = profTailMs_ = 0;
+		profFlushes_ = profHwDraws_ = profSwDraws_ = profSwSkips_ = profSwClears_ = 0;
+	}
+#endif
+
+#if PPSSPP_TEMP_DIAG
 	// TEMP-DIAG (Daxter black screen): does the guest present draws at all?
 	{
 		static int diagFrame = 0;
 		if ((diagFrame++ % 60) == 0) {
-			NOTICE_LOG(Log::G3D, "TEMP-DIAG v4xstats flip=%d draws=%d verts=%d view=[%g %g %g | %g %g %g] proj=[%g %g %g %g] rt=%d,%d",
+			NOTICE_LOG(Log::G3D, "TEMP-DIAG v4xstats flip=%d draws=%d verts=%d view=[%g %g %g | %g %g %g] proj=[%g %g %g %g] rt=%d,%d disp=%p cur=%p off=%d,%d",
 				(int)gpuStats.totals.numFlips, gpuStats.perFrame.numDrawCalls, gpuStats.perFrame.numVertsDrawn,
 				gstate.viewMatrix[0], gstate.viewMatrix[4], gstate.viewMatrix[8],
 				gstate.viewMatrix[9], gstate.viewMatrix[10], gstate.viewMatrix[11],
 				gstate.projMatrix[0], gstate.projMatrix[5], gstate.projMatrix[10], gstate.projMatrix[15],
-				gstate_c.curRTWidth, gstate_c.curRTHeight);
+				gstate_c.curRTWidth, gstate_c.curRTHeight,
+				(void *)(framebufferManager_->GetDisplayVFB() ? framebufferManager_->GetDisplayVFB()->fbo : nullptr),
+				(void *)(framebufferManager_->GetCurrentRenderVFB() ? framebufferManager_->GetCurrentRenderVFB()->fbo : nullptr),
+				gstate.getOffsetX16(), gstate.getOffsetY16());
+			NOTICE_LOG(Log::G3D, "TEMP-DIAG v4xfbs disp=%08x/%dx%d cur=%08x/%dx%d flushMs=%.1f swSetup=%.1f swXform=%.1f swPipe=%.1f swDraw=%.1f",
+				framebufferManager_->GetDisplayVFB() ? framebufferManager_->GetDisplayVFB()->fb_address : 0,
+				framebufferManager_->GetDisplayVFB() ? framebufferManager_->GetDisplayVFB()->width : 0,
+				framebufferManager_->GetDisplayVFB() ? framebufferManager_->GetDisplayVFB()->height : 0,
+				framebufferManager_->GetCurrentRenderVFB() ? framebufferManager_->GetCurrentRenderVFB()->fb_address : 0,
+				framebufferManager_->GetCurrentRenderVFB() ? framebufferManager_->GetCurrentRenderVFB()->width : 0,
+				framebufferManager_->GetCurrentRenderVFB() ? framebufferManager_->GetCurrentRenderVFB()->height : 0,
+				diagFlushMs_);
+			diagFlushMs_ = 0;
+			NOTICE_LOG(Log::G3D, "TEMP-DIAG swsplit setup=%.1f xform=%.1f pipe=%.1f draw=%.1f",
+				diagSwSetupMs_, diagSwXformMs_, diagSwPipeMs_, diagSwDrawMs_);
+			diagSwSetupMs_ = diagSwXformMs_ = diagSwPipeMs_ = diagSwDrawMs_ = 0;
+			for (VirtualFramebuffer *v : framebufferManager_->Framebuffers()) {
+				NOTICE_LOG(Log::G3D, "TEMP-DIAG vfb fbo=%p addr=%08x z=%08x stride=%d/%d %dx%d buf=%dx%d fmt=%d usage=%08x lastRender=%d lastFailed=%d",
+					(void *)v->fbo, v->fb_address, v->z_address, v->fb_stride, v->z_stride,
+					v->width, v->height, v->bufferWidth, v->bufferHeight, (int)v->fb_format,
+					v->usageFlags, (int)v->last_frame_render, (int)v->last_frame_failed);
+			}
 		}
 	}
+#endif
 
 	AssertEmpty();
 }
@@ -378,6 +416,13 @@ void DrawEngineVulkan4Xenon::Flush() {
 		return;
 	}
 
+#if PPSSPP_TEMP_DIAG || V4X_PROFILE_SWSPLIT
+	const double diagFlushStart = time_now_d();
+#endif
+#if V4X_PROFILE_SWSPLIT
+	profFlushes_++;
+#endif
+
 	PROFILE_THIS_SCOPE("flush");
 	GEPrimitiveType prim = prevPrim_;
 
@@ -387,6 +432,11 @@ void DrawEngineVulkan4Xenon::Flush() {
 		if (clipInfoFlags_ & ClipInfoFlags::SoftClipCull) {
 			useHWTransform = false;
 		}
+	}
+	// TEMP-DIAG (Sonic Rivals composite): the SW transform path leaves these draws
+	// without pixels on this backend; draw framebuffer-sampling quads on the HW path.
+	if (gstate_c.textureIsFramebuffer && CanUseHardwareTransform(prim)) {
+		useHWTransform = true;
 	}
 	// (TEMP-DIAG force-SW removed: SW transform is garbage on BE for skinned draws.)
 	// (TEMP-DIAG depth A/Bs removed: see FINDINGS 2026-12-14.)
@@ -419,7 +469,15 @@ void DrawEngineVulkan4Xenon::Flush() {
 	V4XPushBuffer *pushVertex = (V4XPushBuffer *)pushVertex_;
 	V4XPushBuffer *pushIndex = (V4XPushBuffer *)pushIndex_;
 
+#if V4X_PROFILE_SWSPLIT
+	// Everything before the HW/SW split: state checks, skinning min/max, CPU clip setup.
+	profPreTimeMs_ += (time_now_d() - diagFlushStart) * 1000.0;
+#endif
+
 	if (useHWTransform) {
+#if V4X_PROFILE_SWSPLIT
+		const double _h0 = time_now_d();
+#endif
 		uint32_t vbOffset;
 		VkBuffer vbuf = VK_NULL_HANDLE;
 		int vertexCount;
@@ -490,11 +548,19 @@ void DrawEngineVulkan4Xenon::Flush() {
 			if (prim != lastPrim_ || gstate_c.IsDirty(DIRTY_BLEND_STATE | DIRTY_VIEWPORTSCISSOR_STATE | DIRTY_RASTER_STATE | DIRTY_DEPTHSTENCIL_STATE)) {
 				ConvertStateToVulkanKey(*framebufferManager_, shaderManager_, prim, pipelineKey_, dynState_);
 			}
+			// Arm the dump.marker diagnostics on the first framebuffer composite.
+			if (Draw::g_v4xLevelDumpCountdown < 0 && gstate_c.textureIsFramebuffer) {
+				Draw::g_v4xLevelDumpCountdown = 1800;
+			}
 
 			VShaderID vshaderID;
 			FShaderID fshaderID;
 
 			shaderManager_->GetShaderIDs(prim, dec_->VertexType(), &vshaderID, &fshaderID, pipelineState_, true, cpuClip.ShaderFlags(clipInfoFlags_));
+#if V4X_VERBOSE_DRAW_LOGS
+			diagVsId_ = vshaderID.ToUint64();
+			diagFsId_ = fshaderID.ToUint64();
+#endif
 			_dbg_assert_msg_(vshaderID.Bit(VS_BIT_USE_HW_TRANSFORM) == true, "Bad vshader ID");
 			Draw::Pipeline *pipeline = pipelineManager_->GetOrCreatePipeline(shaderManager_, pipelineLayout_, pipelineKey_, &cpuClip.fmt, vshaderID, fshaderID, true, 0, framebufferManager_->GetMSAALevel(), false);
 			if (!pipeline) {
@@ -505,12 +571,22 @@ void DrawEngineVulkan4Xenon::Flush() {
 			BindShaderBlendTex();
 			V4XDrawStep("blend tex bound");
 
-			// Bind the v4x Draw::Pipeline through the DrawContext.
-			if (pipeline != lastPipeline_) {
+			// Bind the v4x Draw::Pipeline through the DrawContext. Helper draws
+			// (Draw2D's depal passes) bind their own pipelines through the same
+			// context, so lastPipeline_ alone doesn't say what's bound now.
+			Draw::Pipeline *currentPipeline = static_cast<Draw::Vulkan4XenonDrawContext *>(draw_)->GetCurrentPipeline();
+			if (pipeline != lastPipeline_ || currentPipeline != pipeline) {
 				gstate_c.Dirty(DIRTY_BLEND_STATE);
 				lastPipeline_ = pipeline;
 				draw_->BindPipeline(pipeline);
 				V4XDrawStep("pipeline bound");
+			} else {
+#if V4X_VERBOSE_DRAW_LOGS
+				if (sampleFrame_) {
+					// TEMP-DIAG (Sonic Rivals composite): a draw kept the bound pipeline.
+					xsdk_log_write("V4X: pipebind f=%d hw=1 bind=0 pipe=%p cur=%p", frameCount_, (void *)pipeline, (void *)currentPipeline);
+				}
+#endif
 			}
 			ApplyDrawStateLate(false, 0, dynState_.useBlendColor);
 			V4XDrawStep("draw state applied");
@@ -522,10 +598,13 @@ void DrawEngineVulkan4Xenon::Flush() {
 		lastPrim_ = prim;
 
 		dirtyUniforms_ |= shaderManager_->UpdateUniforms(framebufferManager_->UseBufferedRendering(), false);
+#if PPSSPP_TEMP_DIAG
 		{ static int blurDump = 0; if (blurDump < 12 && shaderManager_->GetLastFSIDForDiag().ToUint64() == 0x2007228601e00032ULL) { blurDump++; const UB_VS_FS_Base &ub = shaderManager_->GetBaseUniformsForDiag(); xsdk_log_write("TEMP-DIAG blurdraw #%d f=%d xywh=%g,%g,%g,%g rt=%d,%d blendFixA=%g,%g,%g fbTex=%d", blurDump, frameCount_, ub.xywh[0], ub.xywh[1], ub.xywh[2], ub.xywh[3], gstate_c.curRTWidth, gstate_c.curRTHeight, ub.blendFixA[0], ub.blendFixA[1], ub.blendFixA[2], (int)gstate_c.textureIsFramebuffer); } }
+#endif
 		UpdateUBOs();
 		V4XDrawStep("UBOs updated");
 
+#if V4X_DIAG_DUMPS
 		if (sampleFrame_ && (frameCount_ == 601 || frameCount_ == 602)) {
 			// TEMP-DIAG (flicker): every HW draw's decoded verts, indices and
 			// matrices, for offline screen projection.
@@ -579,7 +658,10 @@ void DrawEngineVulkan4Xenon::Flush() {
 			}
 			dumpIdx++;
 		}
+#endif
+#if V4X_VERBOSE_DRAW_LOGS
 		LogDrawSample(prim, vertexCount, true);
+#endif
 
 		// (TEMP-DIAG skip A/Bs removed: particles confirmed as glow source.)
 
@@ -656,10 +738,20 @@ void DrawEngineVulkan4Xenon::Flush() {
 		if (useDepthRaster_) {
 			DepthRasterSubmitHW(prim, vertexCount, cpuClip);
 		}
+#if V4X_PROFILE_SWSPLIT
+		profHwMs_ += (time_now_d() - _h0) * 1000.0;
+		profHwDraws_++;
+#endif
 	} else {
 		gpuStats.perFrame.numSoftTransformedDraws++;
 
 		PROFILE_LABEL("soft");
+#if PPSSPP_TEMP_DIAG || V4X_PROFILE_SWSPLIT
+		const double _t0 = time_now_d();
+#endif
+#if V4X_PROFILE_SWSPLIT
+		double _swEnd = _t0;
+#endif
 		DecodeVerts(dec_, decoded_);
 		int vertexCount = DecodeInds();
 
@@ -692,10 +784,24 @@ void DrawEngineVulkan4Xenon::Flush() {
 
 			textureResult = textureCache_->ApplyTexture(true);
 			textureNeedsApply = true;
+#if V4X_VERBOSE_DRAW_LOGS
+			if (sampleFrame_ && textureResult.framebuffer) {
+				const VirtualFramebuffer *src = textureResult.framebuffer;
+				const VirtualFramebuffer *dst = framebufferManager_->GetCurrentRenderVFB();
+				xsdk_log_write("V4XFBSRC f=%d prim=%d dst=%08x/%08x %dx%d src=%08x/%08x %dx%d tex=%08x fmt=%d",
+					frameCount_, prim, dst ? dst->fb_address : 0, dst ? dst->fb_stride : 0,
+					dst ? dst->width : 0, dst ? dst->height : 0,
+					src->fb_address, src->fb_stride, src->width, src->height,
+					gstate.getTextureAddress(0), (int)gstate.getTextureFormat());
+			}
+#endif
 		} else if (gstate.getTextureAddress(0) == (gstate.getFrameBufRawAddress() | 0x04000000)) {
 			gstate_c.Dirty(DIRTY_TEXTURE_IMAGE);
 		}
 
+#if PPSSPP_TEMP_DIAG || V4X_PROFILE_SWSPLIT
+		const double _t1 = time_now_d();
+#endif
 		SoftwareTransformResult result{};
 		SoftwareTransformParams params{};
 		params.decoded = decoded_;
@@ -708,12 +814,17 @@ void DrawEngineVulkan4Xenon::Flush() {
 		params.trianglesReversed = BatchTrianglesReversed();
 
 		const SoftwareTransformAction action = RunSoftwareTransform(params, prim, dec_->VertexType(), dec_->GetDecVtxFmt(), numDecodedVerts_, VERTEX_BUFFER_MAX, vertexCount, inds, RemainingIndices(inds), &result);
+#if PPSSPP_TEMP_DIAG || V4X_PROFILE_SWSPLIT
+		const double _t2 = time_now_d();
+#endif
+#if V4X_VERBOSE_DRAW_LOGS
 		if (sampleFrame_ && action != SW_DRAW_INDEXED && action != SW_CLEAR) {
 			xsdk_log_write("V4XSKIPSW f=%d action=%d prim=%d verts=%d texAddr=%08x texFmt=%d thru=%d clear=%d sc=%d,%d,%d,%d skipReason=%x",
 				frameCount_, (int)action, prim, vertexCount, gstate.getTextureAddress(0), (int)gstate.getTextureFormat(),
 				(int)gstate.isModeThrough(), (int)gstate.isModeClear(),
 				dynState_.scissor.x, dynState_.scissor.y, dynState_.scissor.width, dynState_.scissor.height, (unsigned)gstate_c.skipDrawReason);
 		}
+#endif
 		if (action == SW_DRAW_INDEXED) {
 			if (textureNeedsApply) {
 				textureCache_->ApplySampler(textureResult, clipInfoFlags_ & ClipInfoFlags::FlatZ, result.pixelMapped);
@@ -735,6 +846,10 @@ void DrawEngineVulkan4Xenon::Flush() {
 				FShaderID fshaderID;
 
 				shaderManager_->GetShaderIDs(prim, dec_->VertexType(), &vshaderID, &fshaderID, pipelineState_, false, clipInfoFlags_);
+#if V4X_VERBOSE_DRAW_LOGS
+				diagVsId_ = vshaderID.ToUint64();
+				diagFsId_ = fshaderID.ToUint64();
+#endif
 				_dbg_assert_msg_(vshaderID.Bit(VS_BIT_USE_HW_TRANSFORM) == false, "Bad vshader ID");
 				Draw::Pipeline *pipeline = pipelineManager_->GetOrCreatePipeline(shaderManager_, pipelineLayout_, pipelineKey_, &dec_->decFmt, vshaderID, fshaderID, false, 0, framebufferManager_->GetMSAALevel(), false);
 				if (!pipeline) {
@@ -746,11 +861,19 @@ void DrawEngineVulkan4Xenon::Flush() {
 				V4XDrawStep("sw blend tex bound");
 
 				// Bind the v4x Draw::Pipeline through the DrawContext (see HW path note).
-				if (pipeline != lastPipeline_) {
+				Draw::Pipeline *currentPipeline = static_cast<Draw::Vulkan4XenonDrawContext *>(draw_)->GetCurrentPipeline();
+				if (pipeline != lastPipeline_ || currentPipeline != pipeline) {
 					gstate_c.Dirty(DIRTY_BLEND_STATE);
 					lastPipeline_ = pipeline;
 					draw_->BindPipeline(pipeline);
 					V4XDrawStep("sw pipeline bound");
+				} else {
+#if V4X_VERBOSE_DRAW_LOGS
+					if (sampleFrame_) {
+						// TEMP-DIAG (Sonic Rivals composite): a draw kept the bound pipeline.
+						xsdk_log_write("V4X: pipebind f=%d hw=0 bind=0 pipe=%p cur=%p", frameCount_, (void *)pipeline, (void *)currentPipeline);
+					}
+#endif
 				}
 				ApplyDrawStateLate(result.setStencil, result.stencilValue, dynState_.useBlendColor);
 				V4XDrawStep("sw draw state applied");
@@ -759,6 +882,9 @@ void DrawEngineVulkan4Xenon::Flush() {
 				dirtyRequiresRecheck_ = 0;
 				lastPipeline_ = pipeline;
 			}
+#if PPSSPP_TEMP_DIAG || V4X_PROFILE_SWSPLIT
+			const double _t3 = time_now_d();
+#endif
 
 			lastPrim_ = prim;
 
@@ -767,6 +893,7 @@ void DrawEngineVulkan4Xenon::Flush() {
 			UpdateUBOs();
 			V4XDrawStep("sw UBOs updated");
 
+#if V4X_DIAG_DUMPS
 			if (sampleFrame_ && frameCount_ >= 600 && frameCount_ < 608) {
 				// TEMP-DIAG (flicker): per-draw screen-space verts + drawn indices.
 				static int swDumpFrame = -1;
@@ -788,7 +915,10 @@ void DrawEngineVulkan4Xenon::Flush() {
 				xsdk_log_write("TEMP-DIAG swdump f=%d idx=%d prim=%d verts=%d indices=%d", (int)frameCount_, swDumpIdx, prim, result.drawVertexCount, result.drawIndexCount);
 				swDumpIdx++;
 			}
+#endif
+#if V4X_VERBOSE_DRAW_LOGS
 			LogDrawSample(prim, vertexCount, false, result.drawBuffer, result.drawVertexCount);
+#endif
 
 			// Descriptor set (bindings 0..5), bound through the v4x draw context.
 			// Reused when every handle in it is unchanged (see HW path).
@@ -824,6 +954,7 @@ void DrawEngineVulkan4Xenon::Flush() {
 				w[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[3].dstSet = ds; w[3].dstBinding = DRAW_BINDING_DYNUBO_BASE; w[3].descriptorCount = 1; w[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w[3].pBufferInfo = &buf[0];
 				w[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[4].dstSet = ds; w[4].dstBinding = DRAW_BINDING_DYNUBO_LIGHT; w[4].descriptorCount = 1; w[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w[4].pBufferInfo = &buf[1];
 				V4XDrawStep("sw descriptors prepared");
+#if PPSSPP_TEMP_DIAG
 				static bool loggedDescHandles = false;
 				if (!loggedDescHandles) {
 					loggedDescHandles = true;
@@ -832,6 +963,7 @@ void DrawEngineVulkan4Xenon::Flush() {
 						(unsigned long long)boundSecondary_, (unsigned long long)boundDepal_,
 						(unsigned long long)baseBuf, (unsigned long long)lightBuf);
 				}
+#endif
 				vkUpdateDescriptorSets(device_, 5, w, 0, nullptr);
 				V4XDrawStep("sw descriptors written");
 				lastDs_ = ds;
@@ -861,6 +993,23 @@ void DrawEngineVulkan4Xenon::Flush() {
 			V4XDrawStep("sw buffers bound");
 			draw_->DrawIndexed(result.drawIndexCount, 0);
 			V4XDrawStep("sw DrawIndexed done");
+#if PPSSPP_TEMP_DIAG || V4X_PROFILE_SWSPLIT
+			const double _t4 = time_now_d();
+#if PPSSPP_TEMP_DIAG
+			diagSwSetupMs_ += (_t1 - _t0) * 1000.0;
+			diagSwXformMs_ += (_t2 - _t1) * 1000.0;
+			diagSwPipeMs_ += (_t3 - _t2) * 1000.0;
+			diagSwDrawMs_ += (_t4 - _t3) * 1000.0;
+#endif
+#if V4X_PROFILE_SWSPLIT
+			profSwSetupMs_ += (_t1 - _t0) * 1000.0;
+			profSwXformMs_ += (_t2 - _t1) * 1000.0;
+			profSwPipeMs_ += (_t3 - _t2) * 1000.0;
+			profSwDrawMs_ += (_t4 - _t3) * 1000.0;
+			profSwDraws_++;
+			_swEnd = _t4;
+#endif
+#endif
 		} else if (action == SW_CLEAR) {
 			bool clearColor = gstate.isClearModeColorMask();
 			bool clearAlpha = gstate.isClearModeAlphaMask();
@@ -878,12 +1027,36 @@ void DrawEngineVulkan4Xenon::Flush() {
 				framebufferManager_->ApplyClearToMemory(scissorX1, scissorY1, scissorX2, scissorY2, result.color);
 			}
 		}
+#if V4X_PROFILE_SWSPLIT
+		// Everything in the SW branch outside the timed draw window (skips, clears, index fixes).
+		profSwOtherMs_ += (time_now_d() - _swEnd) * 1000.0;
+		if (action == SW_CLEAR) {
+			profSwClears_++;
+		} else if (action != SW_DRAW_INDEXED) {
+			profSwSkips_++;
+		}
+#endif
 	}
 
+#if V4X_PROFILE_SWSPLIT
+	const double _tail0 = time_now_d();
+#endif
 	ResetAfterDrawInline();
 
 	framebufferManager_->SetColorUpdated(gstate_c.skipDrawReason);
 
+#if PPSSPP_TEMP_DIAG || V4X_PROFILE_SWSPLIT
+	const double flushElapsedMs = (time_now_d() - diagFlushStart) * 1000.0;
+#endif
+#if V4X_PROFILE_SWSPLIT
+	profTailMs_ += (time_now_d() - _tail0) * 1000.0;
+#endif
+#if PPSSPP_TEMP_DIAG
+	diagFlushMs_ += flushElapsedMs;
+#endif
+#if V4X_PROFILE_SWSPLIT
+	profFlushMs_ += flushElapsedMs;
+#endif
 	gpuCommon_->NotifyFlush();
 }
 
@@ -911,6 +1084,7 @@ void DrawEngineVulkan4Xenon::UpdateUBOs() {
 	}
 }
 
+#if V4X_VERBOSE_DRAW_LOGS
 void DrawEngineVulkan4Xenon::LogDrawSample(int prim, int vertexCount, bool hw, const TransformedVertex *verts, int vertCountForBounds) {
 	if (!sampleFrame_)
 		return;
@@ -926,10 +1100,24 @@ void DrawEngineVulkan4Xenon::LogDrawSample(int prim, int vertexCount, bool hw, c
 		}
 	}
 	// (TEMP-DIAG vertex dump removed: per-draw dumps now in the SW draw path.)
-	xsdk_log_write("V4XDRAW f=%d %s prim=%d verts=%d vtype=%08x texEn=%d texAddr=%08x texFmt=%d fb=%d depal=%d depalBound=%d blend=%d srcC=%u dstC=%u wmask=%x cull=%u depthT=%d dwrite=%d dfunc=%d cmpOp=%d stencil=%d logic=%d vp=%.0f,%.0f,%.0f,%.0f sc=%d,%d,%d,%d imgNull=%d sampFallback=%d aTest=%d cTest=%d fog=%d clear=%d thru=%d bnd=%.0f,%.0f-%.0f,%.0f",
-		frameCount_, hw ? "HW" : "SW", prim, vertexCount, (unsigned)lastVType_,
+	if (gstate_c.textureIsFramebuffer && verts && vertCountForBounds > 0 && vertCountForBounds <= 8) {
+		char vbuf[8 * 64] = {};
+		int off = 0;
+		for (int i = 0; i < vertCountForBounds && off < (int)sizeof(vbuf) - 64; i++) {
+			off += snprintf(vbuf + off, sizeof(vbuf) - off, "(%.1f,%.1f z%.3f w%.3f u%.2f v%.2f uw%.2f)",
+				verts[i].x, verts[i].y, verts[i].z, verts[i].pos_w, verts[i].u, verts[i].v, verts[i].uv_w);
+		}
+		xsdk_log_write("V4XFBDRAW f=%d prim=%d n=%d vp=%.0f,%.0f,%.0f,%.0f off=%.1f,%.1f vpS=%.1f,%.1f vpO=%.1f,%.1f clip=%x vs=%016llx fs=%016llx %s", frameCount_, prim, vertCountForBounds,
+			dynState_.viewport.x, dynState_.viewport.y, dynState_.viewport.width, dynState_.viewport.height,
+			gstate.getOffsetX(), gstate.getOffsetY(),
+			gstate.getViewportXScale(), gstate.getViewportYScale(), gstate.getViewportXCenter(), gstate.getViewportYCenter(),
+			(unsigned)clipInfoFlags_, (unsigned long long)diagVsId_, (unsigned long long)diagFsId_, vbuf);
+	}
+	const VirtualFramebuffer *rtVfb = framebufferManager_ ? framebufferManager_->GetCurrentRenderVFB() : nullptr;
+	xsdk_log_write("V4XDRAW f=%d %s prim=%d verts=%d vtype=%08x rt=%p texEn=%d texAddr=%08x texFmt=%d fb=%d depal=%d depalBound=%d img=%llx blend=%d srcC=%u dstC=%u wmask=%x cull=%u depthT=%d dwrite=%d dfunc=%d cmpOp=%d stencil=%d logic=%d vp=%.0f,%.0f,%.0f,%.0f sc=%d,%d,%d,%d imgNull=%d sampFallback=%d aTest=%d cTest=%d fog=%d clear=%d thru=%d bnd=%.0f,%.0f-%.0f,%.0f",
+		frameCount_, hw ? "HW" : "SW", prim, vertexCount, (unsigned)lastVType_, (void *)(rtVfb ? rtVfb->fbo : nullptr),
 		(int)gstate.isTextureMapEnabled(), gstate.getTextureAddress(0), (int)gstate.getTextureFormat(),
-		(int)gstate_c.textureIsFramebuffer, (int)gstate_c.shaderDepalMode, boundDepal_ != VK_NULL_HANDLE,
+		(int)gstate_c.textureIsFramebuffer, (int)gstate_c.shaderDepalMode, boundDepal_ != VK_NULL_HANDLE, (unsigned long long)imageView,
 		(int)pipelineKey_.blendEnable, pipelineKey_.srcColor, pipelineKey_.destColor, pipelineKey_.colorWriteMask,
 		pipelineKey_.cullMode, (int)pipelineKey_.depthTestEnable, (int)pipelineKey_.depthWriteEnable, (int)gstate.getDepthTestFunction(), (int)pipelineKey_.depthCompareOp, (int)pipelineKey_.stencilTestEnable, (int)pipelineKey_.logicOpEnable,
 		dynState_.viewport.x, dynState_.viewport.y, dynState_.viewport.width, dynState_.viewport.height,
@@ -938,6 +1126,7 @@ void DrawEngineVulkan4Xenon::LogDrawSample(int prim, int vertexCount, bool hw, c
 		(int)gstate.isAlphaTestEnabled(), (int)gstate.isColorTestEnabled(), (int)gstate.isFogEnabled(),
 		(int)gstate.isModeClear(), (int)gstate.isModeThrough(), minX, minY, maxX, maxY);
 }
+#endif
 
 void DrawEngineVulkan4Xenon::ApplyDrawStateLate(bool applyStencilRef, uint8_t stencilRef, bool useBlendConstant) {
 	// The DrawContext resets its viewport and scissor to the whole target whenever a

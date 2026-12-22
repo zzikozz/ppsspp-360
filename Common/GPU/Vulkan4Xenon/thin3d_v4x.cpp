@@ -20,8 +20,11 @@ extern "C" {
 #include <vector>
 
 #include "Common/GPU/thin3d.h"
+#include "Common/GPU/Vulkan4Xenon/V4XProfile.h"
 #include "Common/TimeUtil.h"
 #include "Common/Data/Convert/SmallDataConvert.h"
+#include "Common/File/FileUtil.h"
+#include "Common/File/Path.h"
 #include "GPU/Common/DrawBindings.h"
 
 // Implemented in GPU/Vulkan4Xenon/ShaderManagerVulkan4Xenon.cpp. Keep this declaration
@@ -36,10 +39,19 @@ bool GLSLtoSPV(VkShaderStageFlagBits stage, const char *sourceCode, GLSLVariant 
 
 namespace Draw {
 
+// Set by the draw engine when the first depth-tested 3D scene draw happens, so
+// the marker dumps capture the level whenever it actually starts, not a fixed
+// frame range. -1 idle, >0 frames left to dump.
+int g_v4xLevelDumpCountdown = -1;
+
 static VkFormat ToVkDataFormat(DataFormat fmt) {
 	switch (fmt) {
 	case DataFormat::R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
+	case DataFormat::R8G8B8A8_SNORM: return VK_FORMAT_R8G8B8A8_SNORM;
 	case DataFormat::B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
+	case DataFormat::R16G16B16A16_SNORM: return VK_FORMAT_R16G16B16A16_SNORM;
+	case DataFormat::R16G16_UNORM: return VK_FORMAT_R16G16_UNORM;
+	case DataFormat::R16G16B16A16_UNORM: return VK_FORMAT_R16G16B16A16_UNORM;
 	case DataFormat::R32G32B32A32_FLOAT: return VK_FORMAT_R32G32B32A32_SFLOAT;
 	case DataFormat::R32G32B32_FLOAT: return VK_FORMAT_R32G32B32_SFLOAT;
 	case DataFormat::R32G32_FLOAT: return VK_FORMAT_R32G32_SFLOAT;
@@ -74,7 +86,9 @@ public:
 		bi.size = size; bi.usage = vkUsage; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		if (vkCreateBuffer(device_, &bi, nullptr, &buffer_) != VK_SUCCESS) return;
 		VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(device_, buffer_, &req);
+#if PPSSPP_TEMP_DIAG
 		if (req.size > (16u << 20)) xsdk_log_write("V4X: large buffer alloc request=%u bytes", (unsigned)size);
+#endif
 		VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
 		ai.allocationSize = req.size;
 		ai.memoryTypeIndex = FindMemoryType(phys_, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -194,7 +208,13 @@ public:
 	// texture. Cache one set per (view, sampler) instead; sets are allocated
 	// from descPool_ (sized for this when the pipeline is created) and live
 	// as long as the pipeline, so in-flight frames never see a recycled set.
-	std::vector<std::pair<VkImageView, VkSampler>> textureSetKeys_;
+	struct TextureSetKey {
+		VkImageView view0;
+		VkSampler sampler;
+		VkImageView view1;
+		bool operator==(const TextureSetKey &o) const { return view0 == o.view0 && sampler == o.sampler && view1 == o.view1; }
+	};
+	std::vector<TextureSetKey> textureSetKeys_;
 	std::vector<VkDescriptorSet> textureSets_;
 	VkDescriptorSet curSet_ = VK_NULL_HANDLE;
 	// Copied out of the InputLayout at creation: callers may Release the layout right
@@ -237,8 +257,10 @@ static std::vector<VkDescriptorSetLayoutBinding> V4XPipelineBindings(bool game) 
 		add(DRAW_BINDING_DYNUBO_BONE, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_VERTEX_BIT);
 	} else {
 		// ShaderWriter puts thin3d uniform blocks at 0 and textures at 1.
+		// Two sampler slots: a depal shader samples both its indexed texture and the palette.
 		add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
 		add(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+		add(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
 	}
 	return bindings;
 }
@@ -321,7 +343,21 @@ static VkLogicOp ToVkLogicOp(LogicOp op) {
 }
 
 // Draw's Comparison and StencilOp use Vulkan's values and order.
-static VkCompareOp ToVkCompareOp(Comparison c) { return (VkCompareOp)c; }
+// thin3d Comparison order differs from VkCompareOp (GREATER/NOT_EQUAL swap),
+// so map explicitly instead of casting.
+static VkCompareOp ToVkCompareOp(Comparison c) {
+	switch (c) {
+	case Comparison::NEVER: return VK_COMPARE_OP_NEVER;
+	case Comparison::LESS: return VK_COMPARE_OP_LESS;
+	case Comparison::EQUAL: return VK_COMPARE_OP_EQUAL;
+	case Comparison::LESS_EQUAL: return VK_COMPARE_OP_LESS_OR_EQUAL;
+	case Comparison::GREATER: return VK_COMPARE_OP_GREATER;
+	case Comparison::NOT_EQUAL: return VK_COMPARE_OP_NOT_EQUAL;
+	case Comparison::GREATER_EQUAL: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+	case Comparison::ALWAYS: return VK_COMPARE_OP_ALWAYS;
+	}
+	return VK_COMPARE_OP_ALWAYS;
+}
 static VkStencilOp ToVkStencilOp(StencilOp op) { return (VkStencilOp)op; }
 static VkCullModeFlags ToVkCullMode(CullMode c) { return (VkCullModeFlags)c; }
 
@@ -487,7 +523,14 @@ public:
 		rpci.attachmentCount = 1; rpci.pAttachments = &att; rpci.subpassCount = 1; rpci.pSubpasses = &sub;
 		if (vkCreateRenderPass(device_, &rpci, nullptr, &renderPass_) != VK_SUCCESS) { LogErr("vkCreateRenderPass"); return false; }
 
+		// Same pass but loading instead of clearing, for every pass after the first in a frame.
+		VkAttachmentDescription attLoad = att;
+		attLoad.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+		rpci.pAttachments = &attLoad;
+		if (vkCreateRenderPass(device_, &rpci, nullptr, &renderPassLoad_) != VK_SUCCESS) { LogErr("vkCreateRenderPass load"); return false; }
+
 		swapViews_.resize(swapImageCount_); swapFramebuffers_.resize(swapImageCount_);
+		swapFramebuffersLoad_.resize(swapImageCount_);
 		for (uint32_t i = 0; i < swapImageCount_; i++) {
 			VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 			ivci.image = swapImages_[i]; ivci.viewType = VK_IMAGE_VIEW_TYPE_2D; ivci.format = VK_FORMAT_B8G8R8A8_UNORM;
@@ -497,6 +540,8 @@ public:
 			fbci.renderPass = renderPass_; fbci.attachmentCount = 1; fbci.pAttachments = &swapViews_[i];
 			fbci.width = swapW_; fbci.height = swapH_; fbci.layers = 1;
 			if (vkCreateFramebuffer(device_, &fbci, nullptr, &swapFramebuffers_[i]) != VK_SUCCESS) { LogErr("swap framebuffer"); return false; }
+			fbci.renderPass = renderPassLoad_;
+			if (vkCreateFramebuffer(device_, &fbci, nullptr, &swapFramebuffersLoad_[i]) != VK_SUCCESS) { LogErr("swap framebuffer load"); return false; }
 		}
 		return true;
 	}
@@ -515,8 +560,10 @@ public:
 		if (nullImage_) { vkDestroyImage(device_, nullImage_, nullptr); nullImage_ = VK_NULL_HANDLE; }
 		if (nullImageMemory_) { vkFreeMemory(device_, nullImageMemory_, nullptr); nullImageMemory_ = VK_NULL_HANDLE; }
 		for (auto fb : swapFramebuffers_) if (fb) vkDestroyFramebuffer(device_, fb, nullptr);
+		for (auto fb : swapFramebuffersLoad_) if (fb) vkDestroyFramebuffer(device_, fb, nullptr);
 		for (auto v : swapViews_) if (v) vkDestroyImageView(device_, v, nullptr);
 		if (renderPass_) vkDestroyRenderPass(device_, renderPass_, nullptr);
+		if (renderPassLoad_) vkDestroyRenderPass(device_, renderPassLoad_, nullptr);
 		if (gameRenderPass_) vkDestroyRenderPass(device_, gameRenderPass_, nullptr);
 		if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
 		if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
@@ -566,6 +613,7 @@ public:
 		std::string error;
 		if (!GLSLtoSPV(ToVkStage(stage), source.c_str(), GLSLVariant::VULKAN, spirv, &error, nullptr)) {
 			xsdk_log_write("V4X: GLSLtoSPV failed tag=%s: %s", tag ? tag : "", error.c_str());
+#if PPSSPP_TEMP_DIAG
 			// TEMP-DIAG: dump the failing source once per stage to the log
 			// (raw fopen of game:/ paths does not work on hardware).
 			static int failDumped[3] = {0, 0, 0};
@@ -587,6 +635,7 @@ public:
 				}
 				xsdk_log_write("FAILSHADER-END");
 			}
+#endif
 			return nullptr;
 		}
 		auto *m = new V4XShaderModule(device_, stage);
@@ -598,7 +647,9 @@ public:
 			m->Release();
 			return nullptr;
 		}
+#if PPSSPP_TEMP_DIAG
 		xsdk_log_write("V4X: shader module ok stage=%d words=%u tag=%s", (int)stage, (unsigned)spirv.size(), tag ? tag : "");
+#endif
 		return m;
 	}
 
@@ -640,7 +691,9 @@ public:
 
 	Pipeline *CreatePipelineImpl(const PipelineDesc &desc, const Vulkan4XenonPipelineState &state, const char *tag) {
 		if (!initialized_) InitVulkan();
+#if PPSSPP_TEMP_DIAG
 		xsdk_log_write("V4X: pipeline begin tag=%s shaders=%u", tag ? tag : "", (unsigned)desc.shaders.size());
+#endif
 		auto *p = new V4XPipeline(); p->device_ = device_;
 		const V4XInputLayout *inputLayout = (const V4XInputLayout *)desc.inputLayout;
 		p->vertexStride_ = inputLayout ? inputLayout->stride_ : 0;
@@ -720,13 +773,17 @@ public:
 
 		VkPipelineColorBlendAttachmentState cba{};
 		cba.colorWriteMask = state.colorWriteMask;
-		cba.blendEnable = state.blendEnable ? VK_TRUE : VK_FALSE;
-		cba.srcColorBlendFactor = (VkBlendFactor)state.srcColor;
-		cba.dstColorBlendFactor = (VkBlendFactor)state.dstColor;
-		cba.srcAlphaBlendFactor = (VkBlendFactor)state.srcAlpha;
-		cba.dstAlphaBlendFactor = (VkBlendFactor)state.dstAlpha;
-		cba.colorBlendOp = (VkBlendOp)state.blendOpColor;
-		cba.alphaBlendOp = (VkBlendOp)state.blendOpAlpha;
+		// The v4x/Xenia path has shown symptoms consistent with blendEnable=false
+		// being ignored (additive accumulation where pass1 should replace). Force
+		// "disabled" blending to enabled ONE/ZERO/ADD, which is equivalent.
+		const bool blendOn = state.blendEnable != 0;
+		cba.blendEnable = VK_TRUE;
+		cba.srcColorBlendFactor = blendOn ? (VkBlendFactor)state.srcColor : VK_BLEND_FACTOR_ONE;
+		cba.dstColorBlendFactor = blendOn ? (VkBlendFactor)state.dstColor : VK_BLEND_FACTOR_ZERO;
+		cba.srcAlphaBlendFactor = blendOn ? (VkBlendFactor)state.srcAlpha : VK_BLEND_FACTOR_ONE;
+		cba.dstAlphaBlendFactor = blendOn ? (VkBlendFactor)state.dstAlpha : VK_BLEND_FACTOR_ZERO;
+		cba.colorBlendOp = blendOn ? (VkBlendOp)state.blendOpColor : VK_BLEND_OP_ADD;
+		cba.alphaBlendOp = blendOn ? (VkBlendOp)state.blendOpAlpha : VK_BLEND_OP_ADD;
 		VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
 		cbs.attachmentCount = 1; cbs.pAttachments = &cba;
 		// The v4x layer refuses logic ops; never request them.
@@ -788,13 +845,20 @@ public:
 		gpci.renderPass = (p->useExternalDescriptors_ && gameRenderPass_) ? gameRenderPass_ : renderPass_;
 		gpci.subpass = 0;
 		VkResult r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, &p->pipeline_);
+#if PPSSPP_TEMP_DIAG
 		xsdk_log_write("V4X: pipeline end tag=%s result=%d game=%d", tag ? tag : "", (int)r, (int)p->useExternalDescriptors_);
+#endif
+		if (r != VK_SUCCESS) {
+			xsdk_log_write("V4X: CreateGraphicsPipeline failed tag=%s result=%d", tag ? tag : "", (int)r);
+		}
 		return p;
 	}
 
 	Buffer *CreateBuffer(size_t size, uint32_t usageFlags) override {
+#if PPSSPP_TEMP_DIAG
 		if (size > (16u << 20))
 			xsdk_log_write("V4X: CreateBuffer %u bytes usage=%u", (unsigned)size, usageFlags);
+#endif
 		if (!initialized_)
 			InitVulkan();
 		return new V4XBuffer(device_, physicalDevice_, size, usageFlags);
@@ -804,7 +868,9 @@ public:
 		auto *t = new V4XTexture(); t->device_ = device_;
 		t->InitDesc(desc);
 		t->tag_ = desc.tag ? desc.tag : "";
+#if PPSSPP_TEMP_DIAG
 		allTextures_.push_back(t); // TEMP-DIAG readback tracking
+#endif
 		VkFormat fmt = ToVkDataFormat(desc.format); if (fmt == VK_FORMAT_UNDEFINED) fmt = VK_FORMAT_R8G8B8A8_UNORM; t->vkFormat_ = fmt;
 		VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
 		ici.imageType = VK_IMAGE_TYPE_2D; ici.format = fmt; ici.extent = {(uint32_t)desc.width, (uint32_t)desc.height, 1};
@@ -812,7 +878,9 @@ public:
 		ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT; ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 		if (vkCreateImage(device_, &ici, nullptr, &t->image_) != VK_SUCCESS) { xsdk_log_write("V4X: CreateTexture vkCreateImage failed %dx%d fmt=%d", desc.width, desc.height, (int)fmt); t->image_ = VK_NULL_HANDLE; return t; }
 		VkMemoryRequirements req{}; vkGetImageMemoryRequirements(device_, t->image_, &req);
+#if PPSSPP_TEMP_DIAG
 		if (req.size > (16u << 20)) xsdk_log_write("V4X: large texture %dx%d format=%d req=%u bytes", desc.width, desc.height, (int)fmt, (unsigned)req.size);
+#endif
 		VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size;
 		ai.memoryTypeIndex = FindMemoryType(physicalDevice_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 		if (vkAllocateMemory(device_, &ai, nullptr, &t->memory_) != VK_SUCCESS) { xsdk_log_write("V4X: CreateTexture vkAllocateMemory failed %dx%d fmt=%d req=%u", desc.width, desc.height, (int)fmt, (unsigned)req.size); t->memory_ = VK_NULL_HANDLE; t->view_ = VK_NULL_HANDLE; return t; }
@@ -852,7 +920,9 @@ public:
 		const int srcStride = byteStride > 0 ? byteStride : w * tb;
 		// Tightly packed copy: exactly w*tb bytes per row. Caller data is packed.
 		size_t size = (size_t)w * (size_t)tb * (size_t)h;
+#if PPSSPP_TEMP_DIAG
 		if (size >= (size_t)4 * 1024 * 1024) { xsdk_log_write("V4X: UploadTexture %dx%d size=%zu", w, h, size); }
+#endif
 		VkBuffer staging = VK_NULL_HANDLE; VkDeviceMemory stagingMem = VK_NULL_HANDLE;
 		VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = size; bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 		if (vkCreateBuffer(device_, &bi, nullptr, &staging) != VK_SUCCESS) { xsdk_log_write("V4X: UploadTexture vkCreateBuffer failed %dx%d size=%zu", w, h, size); return; }
@@ -942,7 +1012,9 @@ public:
 		ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 		if (vkCreateImage(device_, &ici, nullptr, &f->image_) != VK_SUCCESS) { LogErr("fbo createImage"); f->SetSize(w, h, layers); return f; }
 		VkMemoryRequirements req{}; vkGetImageMemoryRequirements(device_, f->image_, &req);
+#if PPSSPP_TEMP_DIAG
 		if (req.size > (16u << 20)) xsdk_log_write("V4X: large fbo alloc %dx%d layers=%d req=%u bytes", w, h, layers, (unsigned)req.size);
+#endif
 		VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size;
 		ai.memoryTypeIndex = FindMemoryType(physicalDevice_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 		if (vkAllocateMemory(device_, &ai, nullptr, &f->memory_) != VK_SUCCESS) { LogErr("fbo allocMemory"); f->SetSize(w, h, layers); return f; }
@@ -950,6 +1022,10 @@ public:
 		VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 		ivci.image = f->image_; ivci.viewType = VK_IMAGE_VIEW_TYPE_2D; ivci.format = fmt; ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, (uint32_t)layers};
 		if (vkCreateImageView(device_, &ivci, nullptr, &f->view_) != VK_SUCCESS) { LogErr("fbo createView"); f->SetSize(w, h, layers); return f; }
+		// Keep the pointer <-> view mapping in the log: draw logs and dumps name one or the other.
+#if PPSSPP_TEMP_DIAG
+		xsdk_log_write("V4X: newfbo fbo=%p view=%llx %dx%d", (void *)f, (unsigned long long)f->view_, w, h);
+#endif
 		// Aurora-xenon structure: colour stays in GENERAL with LOAD/STORE (the layer
 		// replays in order and its barriers record nothing, so layouts change nothing,
 		// and contents persist across passes the way the game expects). Clears are
@@ -1029,7 +1105,10 @@ public:
 		rpbi.renderArea.extent = {(uint32_t)vf->Width(), (uint32_t)vf->Height()};
 		rpbi.clearValueCount = lastClearCount_; rpbi.pClearValues = lastClears_;
 		vkCmdBeginRenderPass(cmd_, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-		renderPassActive_ = true; targetFramebuffer_ = vf; lastOffscreenFbo_ = vf;
+		renderPassActive_ = true; targetFramebuffer_ = vf;
+#if PPSSPP_TEMP_DIAG || V4X_DIAG_DUMPS
+		lastOffscreenFbo_ = vf;
+#endif
 		VkViewport vp{0, 0, (float)vf->Width(), (float)vf->Height(), 0, 1};
 		VkRect2D sc{{0, 0}, {(uint32_t)vf->Width(), (uint32_t)vf->Height()}};
 		vkCmdSetViewport(cmd_, 0, 1, &vp); vkCmdSetScissor(cmd_, 0, 1, &sc);
@@ -1052,12 +1131,15 @@ public:
 	}
 
 	void CopyFramebufferImage(Framebuffer *srcfb, int level, int x, int y, int z, Framebuffer *dstfb, int dstLevel, int dstX, int dstY, int dstZ, int width, int height, int depth, Aspect aspects, const char *tag) override {
-		(void)level; (void)dstLevel; (void)z; (void)dstZ; (void)depth; (void)tag;
+		(void)level; (void)dstLevel; (void)z; (void)dstZ; (void)depth;
 		if (!inFrame_ || !srcfb || !dstfb) return;
 		auto *src = (V4XFramebuffer *)srcfb;
 		auto *dst = (V4XFramebuffer *)dstfb;
 		if (!src->image_ || !dst->image_) return;
 		if (aspects != Aspect::COLOR_BIT) return;  // Raster fallback handles depth.
+#if PPSSPP_TEMP_DIAG
+		xsdk_log_write("V4X: copyfb tag=%s src=%p dst=%p @%d,%d %dx%d", tag ? tag : "", (void *)src, (void *)dst, dstX, dstY, width, height);
+#endif
 		VkImageCopy region{};
 		region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
 		region.srcOffset = { x, y, 0 };
@@ -1067,10 +1149,13 @@ public:
 		RecordOutsidePass([&]() { vkCmdCopyImage(cmd_, src->image_, VK_IMAGE_LAYOUT_GENERAL, dst->image_, VK_IMAGE_LAYOUT_GENERAL, 1, &region); });
 	}
 	bool BlitFramebuffer(Framebuffer *srcfb, int srcX1, int srcY1, int srcX2, int srcY2, Framebuffer *dstfb, int dstX1, int dstY1, int dstX2, int dstY2, Aspect aspects, FBBlitFilter filter, const char *tag) override {
-		(void)tag;
 		if (!inFrame_ || !srcfb || !dstfb) return false;
 		auto *src = (V4XFramebuffer *)srcfb;
 		auto *dst = (V4XFramebuffer *)dstfb;
+#if PPSSPP_TEMP_DIAG
+		if (aspects == Aspect::COLOR_BIT)
+			xsdk_log_write("V4X: blitfb tag=%s src=%p dst=%p %d,%d-%d,%d -> %d,%d-%d,%d fmtok=%d", tag ? tag : "", (void *)src, (void *)dst, srcX1, srcY1, srcX2, srcY2, dstX1, dstY1, dstX2, dstY2, (int)(src->vkFormat_ == dst->vkFormat_));
+#endif
 		if (!src->image_ || !dst->image_ || src->vkFormat_ != dst->vkFormat_) return false;
 		if (aspects != Aspect::COLOR_BIT) return false;
 		VkImageBlit region{};
@@ -1087,7 +1172,9 @@ public:
 
 	void BindFramebufferAsRenderTarget(Framebuffer *fbo, const RenderPassInfo &rp, const char *tag) override {
 		if (!inFrame_) { targetFramebuffer_ = (V4XFramebuffer *)fbo; return; }
+#if PPSSPP_TEMP_DIAG
 		diagFrameBinds_++;
+#endif
 		// A null framebuffer (or the primary swapchain) means "keep rendering to the swapchain".
 		if (!fbo || fbo == primarySwapchain_) {
 			if (targetFramebuffer_ == nullptr && renderPassActive_) return;  // already on the swapchain
@@ -1103,6 +1190,35 @@ public:
 			return;
 		}
 		if (renderPassActive_) { vkCmdEndRenderPass(cmd_); renderPassActive_ = false; }
+#if PPSSPP_TEMP_DIAG
+		if (vf != targetFramebuffer_ && vf->Width() == 480 && vf->Height() == 272) {
+			static int rtLogCount = 0;
+			// TEMP-DIAG (Sonic Rivals composite): log every target switch of the dumped frames,
+			// with the load/clear actions, so we can see what each pass keeps or clears.
+			const bool dumpFrame = (frameCount_ % 60) == 0;
+			if (dumpFrame || rtLogCount < 200000) {
+				if (!dumpFrame) rtLogCount++;
+				xsdk_log_write("V4X: bindrt frame=%d fbo=%p tag=%s act=%d/%d/%d col=%08x", (int)frameCount_, (void *)vf, tag ? tag : "",
+					(int)rp.color, (int)rp.depth, (int)rp.stencil, rp.clearColor);
+			}
+		}
+#endif
+#if V4X_DIAG_DUMPS
+		// Remember each target used this frame, for the marker dumps in EndFrame.
+		if (std::find(frameTargets_.begin(), frameTargets_.end(), vf) == frameTargets_.end() && frameTargets_.size() < 4) {
+			frameTargets_.push_back(vf);
+		}
+		// TEMP-DIAG (Sonic Rivals composite): keep the display buffers around for the
+		// dumps of frames that don't bind them.
+		if (vf->Width() == 480 && vf->Height() == 272) {
+			auto it = std::find(recentTargets_.begin(), recentTargets_.end(), vf);
+			if (it != recentTargets_.end())
+				recentTargets_.erase(it);
+			recentTargets_.insert(recentTargets_.begin(), vf);
+			if (recentTargets_.size() > 6)
+				recentTargets_.pop_back();
+		}
+#endif
 		// PPSSPP clear color is 0xAABBGGRR (R low byte); see Uint8x4ToFloat4.
 		lastClears_[0].color.float32[0] = (rp.clearColor & 0xFF) / 255.0f;
 		lastClears_[0].color.float32[1] = ((rp.clearColor >> 8) & 0xFF) / 255.0f;
@@ -1129,8 +1245,28 @@ public:
 		// PresentationCommon binds the framebuffer it just rendered into. This backend
 		// has one combined-image-sampler slot, so two binds of the same source are fine.
 		const VkImageView view = fbo ? ((V4XFramebuffer *)fbo)->view_ : VK_NULL_HANDLE;
+#if PPSSPP_TEMP_DIAG
+		xsdk_log_write("V4X: bindfbtex frame=%d fbo=%p view=%llx", (int)frameCount_, (void *)fbo, (unsigned long long)view);
+#endif
+		// Dump what composites read: the first few sampled framebuffers of each dumped frame.
+#if V4X_DIAG_DUMPS
+		if (fbo && (frameCount_ % 60) == 0) {
+			if (File::Exists(Path("game:/ppsspp/dump.marker"))) {
+				static int lastFrame = -1, dumpCount = 0;
+				if (lastFrame != (int)frameCount_) { lastFrame = (int)frameCount_; dumpCount = 0; }
+				if (dumpCount < 4) {
+					char prefix[32];
+					snprintf(prefix, sizeof(prefix), "smpl%d", dumpCount++);
+					vkQueueWaitIdle(queue_);
+					DumpSourceBmp((int)frameCount_, (V4XFramebuffer *)fbo, prefix);
+				}
+			}
+		}
+#endif
 		nativeView_ = V4XValidHandle((uint64_t)view) ? view : VK_NULL_HANDLE;
+#if PPSSPP_TEMP_DIAG || V4X_DIAG_DUMPS
 		sourceFbo_ = fbo ? (V4XFramebuffer *)fbo : nullptr;
+#endif
 		boundTexture_ = nullptr;
 		ApplyDescriptors();
 	}
@@ -1160,7 +1296,13 @@ public:
 	}
 	void BindTextures(int start, int count, Texture **textures, TextureBindFlags flags) override {
 		(void)flags;
-		if (start != 0 || count <= 0) return;
+		if (count <= 0) return;
+		if (start == 1) {
+			boundTexture1_ = (V4XTexture *)textures[0];
+			ApplyDescriptors();
+			return;
+		}
+		if (start != 0) return;
 		boundTexture_ = (V4XTexture *)textures[0];
 		nativeView_ = VK_NULL_HANDLE;
 		// TEMP-DIAG (input bring-up): raw view handle of each bound texture.
@@ -1189,7 +1331,9 @@ public:
 	}
 	void UpdateDynamicUniformBuffer(const void *ub, size_t size) override {
 		if (!ub || size == 0) return;
+#if PPSSPP_TEMP_DIAG
 		if (size > (16u << 20)) xsdk_log_write("V4X: dynamicUBO %u bytes", (unsigned)size);
+#endif
 		if (!dynamicUBO_ || dynamicUBO_->size_ < size) {
 			delete dynamicUBO_;
 			dynamicUBO_ = new V4XBuffer(device_, physicalDevice_, std::max(size, (size_t)256), UNIFORM);
@@ -1207,9 +1351,13 @@ public:
 	void Invalidate(InvalidationFlags flags) override {
 		(void)flags;
 		// PresentationCommon invalidates after every copy; the game's previous texture
-		// must not be sampled by the next presentation draw.
+		// must not be sampled by the next presentation draw. nativeView_ stays: the
+		// texture cache binds it right before the draw that needs it and invalidates
+		// at the end of its setup (ApplyTextureFramebuffer), so clearing it here made
+		// those draws sample the null image. It is cleared at frame start instead,
+		// and every real bind replaces it.
 		boundTexture_ = nullptr;
-		nativeView_ = VK_NULL_HANDLE;
+		boundTexture1_ = nullptr;
 		boundSampler_ = nullptr;
 	}
 
@@ -1234,9 +1382,9 @@ public:
 
 	// One descriptor set per (view, sampler) for this pipeline; falls back to
 	// the pipeline's shared set when the per-texture pool is exhausted.
-	VkDescriptorSet ResolveTextureSet(V4XPipeline *p, VkImageView view, VkSampler samp) {
+	VkDescriptorSet ResolveTextureSet(V4XPipeline *p, const V4XPipeline::TextureSetKey &key) {
 		for (size_t i = 0; i < p->textureSetKeys_.size(); i++) {
-			if (p->textureSetKeys_[i].first == view && p->textureSetKeys_[i].second == samp) {
+			if (p->textureSetKeys_[i] == key) {
 				return p->textureSets_[i];
 			}
 		}
@@ -1249,17 +1397,35 @@ public:
 		if (vkAllocateDescriptorSets(device_, &dsai, &set) != VK_SUCCESS || !set) {
 			return p->descSet_;
 		}
-		p->textureSetKeys_.push_back({view, samp});
+		p->textureSetKeys_.push_back(key);
 		p->textureSets_.push_back(set);
 		return set;
 	}
 	void BindGameDescriptorSet(uint64_t descriptorSet, const uint32_t *dynamicOffsets, uint32_t dynamicOffsetCount) override {
-		if (!inFrame_ || !curPipeline_ || !curPipeline_->useExternalDescriptors_ || !descriptorSet) return;
+		if (!inFrame_ || !curPipeline_ || !curPipeline_->useExternalDescriptors_ || !descriptorSet) {
+#if PPSSPP_TEMP_DIAG
+			// TEMP-DIAG (Sonic Rivals composite): a game draw whose descriptor set is
+			// refused because another pipeline is bound. First few per dump frame.
+			static int skipFrame = -1, skipCount = 0;
+			if ((frameCount_ % 60) == 0) {
+				if (skipFrame != (int)frameCount_) { skipFrame = (int)frameCount_; skipCount = 0; }
+				if (skipCount < 6) {
+					skipCount++;
+					xsdk_log_write("V4X: bindgame skipped frame=%d pipe=%p ext=%d ds=%llx", (int)frameCount_,
+						(void *)curPipeline_, curPipeline_ ? (int)curPipeline_->useExternalDescriptors_ : -1,
+						(unsigned long long)descriptorSet);
+				}
+			}
+#endif
+			return;
+		}
 		VkDescriptorSet ds = (VkDescriptorSet)descriptorSet;
 		vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->layout_, 0, 1, &ds, dynamicOffsetCount, dynamicOffsets);
 	}
 	void *CreateGameUBO(uint32_t size) override {
+#if PPSSPP_TEMP_DIAG
 		if (size > (16u << 20)) xsdk_log_write("V4X: CreateGameUBO %u bytes", (unsigned)size);
+#endif
 		if (!initialized_) InitVulkan();
 		auto *ubo = new V4XBuffer(device_, physicalDevice_, size, UNIFORM);
 		gameUBOs_.push_back(ubo);
@@ -1274,42 +1440,42 @@ public:
 	void ApplyDescriptors() {
 		if (!inFrame_ || !curPipeline_ || !curPipeline_->descSet_ || curPipeline_->useExternalDescriptors_) return;
 		int wrote = 0;
-		VkWriteDescriptorSet writes[2]{};
-		VkDescriptorImageInfo dii{};
+		VkWriteDescriptorSet writes[3]{};
+		VkDescriptorImageInfo diis[2]{};
 		VkDescriptorBufferInfo dbi{};
-		VkImageView view = VK_NULL_HANDLE;
 		VkSampler samp = VK_NULL_HANDLE;
 		VkBuffer ubo = VK_NULL_HANDLE;
 		VkDeviceSize uboRange = 0;
 		VkDescriptorSet set = curPipeline_->descSet_;
 		if (curPipeline_->hasTexture_) {
-			uint32_t binding = V4XFindBinding(curPipeline_->bindings_, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+			// Sampler bindings in ascending order: the first is the main texture, the second
+			// the palette of a depal shader.
+			VkImageView views[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
 			// Native (framebuffer) binds win because BindTextures clears them. Only
 			// accept pointer-looking handles: a deleted texture's view field can be a
 			// small integer, which the layer would dereference.
-			if (V4XValidHandle((uint64_t)nativeView_)) view = nativeView_;
-			else if (boundTexture_ && V4XValidHandle((uint64_t)boundTexture_->view_)) view = boundTexture_->view_;
-			// A pipeline that needs a sampler must always get a real view; fall back to the 1x1 null image.
-			if (!V4XValidHandle((uint64_t)view)) view = nullImageView_;
-			if (binding != V4X_INVALID_BINDING && V4XValidHandle((uint64_t)view) && V4XValidHandle((uint64_t)nullImageView_)) {
-				samp = (boundSampler_ && V4XValidHandle((uint64_t)boundSampler_->sampler_)) ? boundSampler_->sampler_ : GetDefaultSampler();
-				if (!V4XValidHandle((uint64_t)samp)) samp = GetDefaultSampler();
-				dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; dii.imageView = view; dii.sampler = samp;
-				// TEMP-DIAG (input bring-up): which texture/view does each draw actually get?
-#if PPSSPP_TEMP_DIAG
-				static std::vector<unsigned long long> diagViews;
-				const unsigned long long diagView = (unsigned long long)view;
-				if (std::find(diagViews.begin(), diagViews.end(), diagView) == diagViews.end() && diagViews.size() < 24) {
-					diagViews.push_back(diagView);
-					xsdk_log_write("V4XUI: bind tag=%s texview=%llx valid=%d null=%d", boundTexture_ ? boundTexture_->tag_.c_str() : "(none)",
-						diagView, (int)V4XValidHandle((uint64_t)view), (int)(view == nullImageView_));
+			if (V4XValidHandle((uint64_t)nativeView_)) views[0] = nativeView_;
+			else if (boundTexture_ && V4XValidHandle((uint64_t)boundTexture_->view_)) views[0] = boundTexture_->view_;
+			if (boundTexture1_ && V4XValidHandle((uint64_t)boundTexture1_->view_)) views[1] = boundTexture1_->view_;
+			samp = (boundSampler_ && V4XValidHandle((uint64_t)boundSampler_->sampler_)) ? boundSampler_->sampler_ : GetDefaultSampler();
+			if (!V4XValidHandle((uint64_t)samp)) samp = GetDefaultSampler();
+			if (V4XValidHandle((uint64_t)nullImageView_)) {
+				set = ResolveTextureSet(curPipeline_, V4XPipeline::TextureSetKey{ views[0], samp, views[1] });
+				int slot = 0;
+				for (const auto &b : curPipeline_->bindings_) {
+					if (b.descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) continue;
+					// A pipeline that needs a sampler must always get a real view; fall back to the 1x1 null image.
+					VkImageView view = V4XValidHandle((uint64_t)views[slot]) ? views[slot] : nullImageView_;
+					// Offscreen framebuffers stay in GENERAL (their render pass never transitions), so a
+					// framebuffer sampled as a texture must say so; regular textures are SHADER_READ_ONLY.
+					diis[slot].imageLayout = (view == nativeView_ && view != VK_NULL_HANDLE) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+					diis[slot].imageView = view; diis[slot].sampler = samp;
+					writes[wrote] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+					writes[wrote].dstSet = set; writes[wrote].dstBinding = b.binding; writes[wrote].descriptorCount = 1;
+					writes[wrote].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[wrote].pImageInfo = &diis[slot];
+					wrote++;
+					if (++slot >= 2) break;
 				}
-#endif
-				set = ResolveTextureSet(curPipeline_, view, samp);
-				writes[wrote] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-				writes[wrote].dstSet = set; writes[wrote].dstBinding = binding; writes[wrote].descriptorCount = 1;
-				writes[wrote].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[wrote].pImageInfo = &dii;
-				wrote++;
 			}
 		}
 		if (curPipeline_->hasUBO_ && dynamicUBO_ && dynamicUBO_->buffer_) {
@@ -1332,6 +1498,7 @@ public:
 		curPipeline_ = (V4XPipeline *)pipeline;
 		if (inFrame_ && curPipeline_ && curPipeline_->pipeline_) { vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->pipeline_); ApplyDescriptors(); }
 	}
+	Pipeline *GetCurrentPipeline() const override { return curPipeline_; }
 
 	void BindVertexBuffersForDraw() {
 		if (!boundVB_ || !boundVB_->buffer_) return;
@@ -1345,13 +1512,19 @@ public:
 	}
 	void Draw(int vertexCount, int offset) override {
 		if (!inFrame_ || !curPipeline_ || !renderPassActive_) return;
+#if PPSSPP_TEMP_DIAG
+		DiagCountDraw(false);
 		diagFrameDraws_++; diagDrawsSinceClear_++;
+#endif
 		BindVertexBuffersForDraw();
 		vkCmdDraw(cmd_, vertexCount, 1, offset, 0);
 	}
 	void DrawIndexed(int vertexCount, int offset) override {
 		if (!inFrame_ || !curPipeline_ || !renderPassActive_) return;
+#if PPSSPP_TEMP_DIAG
+		DiagCountDraw(false);
 		diagFrameDraws_++; diagDrawsSinceClear_++;
+#endif
 		BindVertexBuffersForDraw();
 		if (boundIB_ && boundIB_->buffer_) vkCmdBindIndexBuffer(cmd_, boundIB_->buffer_, boundIBOffset_, VK_INDEX_TYPE_UINT16);
 		vkCmdDrawIndexed(cmd_, vertexCount, 1, offset, 0, 0);
@@ -1398,6 +1571,7 @@ public:
 	}
 	// TEMP-DIAG (UI menu rendering): dump the draw list of the frame before the swap dump,
 	// to correlate the presented image with the vertices the UI actually submits.
+#if PPSSPP_TEMP_DIAG
 	int diagDrawLogCount_ = 0;
 	void DiagDrawLog(const void *vdata, int vertexCount) {
 		if (frameCount_ != 599 && frameCount_ != 600) return;
@@ -1423,10 +1597,16 @@ public:
 			vertexCount, minx, miny, maxx, maxy, minu, minv, maxu, maxv, c0,
 			(int)scissor_.offset.x, (int)scissor_.offset.y, (int)scissor_.extent.width, (int)scissor_.extent.height);
 	}
+#endif
 	void DrawUP(const void *vdata, int vertexCount) override {
 		if (!inFrame_ || !curPipeline_ || curPipeline_->vertexStride_ <= 0 || !renderPassActive_) return;
+#if PPSSPP_TEMP_DIAG
+		DiagCountDraw(true);
+#endif
 		size_t sz = (size_t)vertexCount * (size_t)curPipeline_->vertexStride_;
+#if PPSSPP_TEMP_DIAG
 		if (sz > (16u << 20)) xsdk_log_write("V4X: DrawUP count=%d stride=%d sz=%u", vertexCount, curPipeline_->vertexStride_, (unsigned)sz);
+#endif
 		V4XBuffer *buf = nullptr;
 		VkDeviceSize off = 0;
 		if (!UpAlloc(sz, &buf, &off)) return;
@@ -1435,14 +1615,21 @@ public:
 #endif
 		buf->Write((const uint8_t *)vdata, (size_t)off, sz);
 		vkCmdBindVertexBuffers(cmd_, 0, 1, &buf->buffer_, &off);
+#if PPSSPP_TEMP_DIAG
 		diagFrameDraws_++; diagDrawsSinceClear_++;
+#endif
 		vkCmdDraw(cmd_, vertexCount, 1, 0, 0);
 	}
 	void DrawIndexedUP(const void *vdata, int vertexCount, const void *idata, int indexCount) override {
 		if (!inFrame_ || !curPipeline_ || curPipeline_->vertexStride_ <= 0 || indexCount <= 0 || !renderPassActive_) return;
+#if PPSSPP_TEMP_DIAG
+		DiagCountDraw(true);
+#endif
 		size_t vsz = (size_t)vertexCount * (size_t)curPipeline_->vertexStride_;
 		size_t isz = (size_t)indexCount * sizeof(uint16_t);
+#if PPSSPP_TEMP_DIAG
 		if (vsz + isz > (16u << 20)) xsdk_log_write("V4X: DrawIndexedUP count=%d index=%d stride=%d vsz=%u", vertexCount, indexCount, curPipeline_->vertexStride_, (unsigned)vsz);
+#endif
 		V4XBuffer *buf = nullptr;
 		VkDeviceSize off = 0;
 		if (!UpAlloc(vsz + isz, &buf, &off)) return;
@@ -1454,18 +1641,25 @@ public:
 			VkDeviceSize ioff = off + (VkDeviceSize)vsz;
 			vkCmdBindIndexBuffer(cmd_, buf->buffer_, ioff, VK_INDEX_TYPE_UINT16);
 		}
+#if PPSSPP_TEMP_DIAG
 		diagFrameDraws_++; diagDrawsSinceClear_++;
+#endif
 		vkCmdDrawIndexed(cmd_, indexCount, 1, 0, 0, 0);
 	}
 	void DrawIndexedClippedBatchUP(const void *vdata, int vertexCount, const void *idata, int indexCount, Slice<ClippedDraw> draws, const void *dynUniforms, size_t size) override {
 		if (!inFrame_ || draws.is_empty() || !renderPassActive_) return;
+#if PPSSPP_TEMP_DIAG
+		DiagCountDraw(true);
+#endif
 		V4XPipeline *firstPipe = (V4XPipeline *)draws[0].pipeline;
 		int stride = (firstPipe && firstPipe->vertexStride_ > 0) ? firstPipe->vertexStride_
 			: ((curPipeline_ && curPipeline_->vertexStride_ > 0) ? curPipeline_->vertexStride_ : 0);
 		if (stride <= 0) { xsdk_log_write("V4X: DrawIndexedClippedBatchUP: no input layout stride"); return; }
 		size_t vsz = (size_t)vertexCount * (size_t)stride;
 		size_t isz = (size_t)indexCount * sizeof(uint16_t);
+#if PPSSPP_TEMP_DIAG
 		if (vsz + isz > (16u << 20)) xsdk_log_write("V4X: DrawIndexedClippedBatchUP count=%d index=%d stride=%d vsz=%u isz=%u", vertexCount, indexCount, stride, (unsigned)vsz, (unsigned)isz);
+#endif
 		V4XBuffer *buf = nullptr;
 		VkDeviceSize off = 0;
 		if (!UpAlloc(vsz + isz, &buf, &off)) return;
@@ -1478,7 +1672,9 @@ public:
 			vkCmdBindIndexBuffer(cmd_, buf->buffer_, ioff, VK_INDEX_TYPE_UINT16);
 		}
 		if (dynUniforms && size) {
+#if PPSSPP_TEMP_DIAG
 			if (size > (16u << 20)) xsdk_log_write("V4X: DrawUP dynUniforms %u bytes", (unsigned)size);
+#endif
 			if (!dynamicUBO_ || dynamicUBO_->size_ < size) { delete dynamicUBO_; dynamicUBO_ = new V4XBuffer(device_, physicalDevice_, std::max(size, (size_t)256), UNIFORM); }
 			dynamicUBO_->Write((const uint8_t *)dynUniforms, 0, size);
 			dynamicUBOSize_ = size;
@@ -1486,7 +1682,7 @@ public:
 		for (const ClippedDraw &d : draws) {
 			if (!d.pipeline) continue;
 			// Resolve this draw's texture/sampler before binding the pipeline (BindPipeline applies descriptors).
-			nativeView_ = VK_NULL_HANDLE; boundTexture_ = nullptr; boundSampler_ = nullptr;
+			nativeView_ = VK_NULL_HANDLE; boundTexture_ = nullptr; boundTexture1_ = nullptr; boundSampler_ = nullptr;
 			if (d.bindTexture) boundTexture_ = (V4XTexture *)d.bindTexture;
 			if (d.bindNativeTexture && V4XValidHandle((uint64_t)d.bindNativeTexture)) nativeView_ = (VkImageView)d.bindNativeTexture;
 			if (d.samplerState) boundSampler_ = (V4XSamplerState *)d.samplerState;
@@ -1498,14 +1694,23 @@ public:
 			}
 			VkRect2D sc{{d.clipx, d.clipy}, {(uint32_t)d.clipw, (uint32_t)d.cliph}};
 			vkCmdSetScissor(cmd_, 0, 1, &sc);
+#if PPSSPP_TEMP_DIAG
 			diagFrameDraws_++; diagDrawsSinceClear_++;
+#endif
 			vkCmdDrawIndexed(cmd_, d.indexCount, 1, d.indexOffset, 0, 0);
 		}
 	}
 
 	void BeginSwapchainRenderPass() {
+		// Clear the display buffer only on the first pass of the frame; later passes
+		// (HUD after a scene composite, etc.) load what was already drawn.
+		const bool clear = !swapCleared_;
+		swapCleared_ = true;
 		VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-		rpbi.renderPass = renderPass_; rpbi.framebuffer = swapFramebuffers_[curImageIndex_]; rpbi.renderArea.extent = {swapW_, swapH_}; rpbi.clearValueCount = 1; rpbi.pClearValues = &swapClear_;
+		rpbi.renderPass = clear ? renderPass_ : renderPassLoad_;
+		rpbi.framebuffer = clear ? swapFramebuffers_[curImageIndex_] : swapFramebuffersLoad_[curImageIndex_];
+		rpbi.renderArea.extent = {swapW_, swapH_};
+		if (clear) { rpbi.clearValueCount = 1; rpbi.pClearValues = &swapClear_; }
 		vkCmdBeginRenderPass(cmd_, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 		renderPassActive_ = true;
 		VkViewport vp{0, 0, (float)swapW_, (float)swapH_, 0, 1}; VkRect2D sc{{0,0},{swapW_,swapH_}};
@@ -1527,7 +1732,6 @@ public:
 			// replay tracks eDRAM tile contents in software and assumes the
 			// previous submission finished, so overlapping submissions tear
 			// at tile boundaries. The fence wait below stays per-frame.
-			// TEMP-DIAG (speed): split BeginFrame cost into fence wait / acquire / reset.
 			// Acquire first: it blocks until a buffer leaves the screen, during
 			// which the previous frame's GPU work finishes, so the fence wait
 			// after it is usually short. (Was fence-then-acquire, serialising both.)
@@ -1540,17 +1744,25 @@ public:
 			UpReset();
 			vkResetFences(device_, 1, &fence_);
 			double _tr = time_now_d();
-			if (r != VK_SUCCESS) { xsdk_log_write("V4X: vkAcquireNextImageKHR %d", (int)r); return; }
 			haveImage_ = true;
 			vkResetCommandBuffer(cmd_, 0);
 			double _te = time_now_d();
 			diagBeginAcquire_ += _ta - _tw;
 			diagBeginWait_ += _tr - _ta;
 			diagBeginReset_ += _te - _tr;
+			diagFrameStart_ = _te;
 			VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; vkBeginCommandBuffer(cmd_, &bi);
 			recording_ = true;
+			swapCleared_ = false;
+#if V4X_DIAG_DUMPS
+			frameTargets_.clear();
+#endif
+			// A framebuffer view bound last frame must not leak into this one.
+			nativeView_ = VK_NULL_HANDLE;
 			inFrame_ = true;
+#if PPSSPP_TEMP_DIAG
 			diagDrawLogCount_ = 0;
+#endif
 			targetFramebuffer_ = nullptr;
 			swapClear_.color.float32[0] = 0.0f;
 			swapClear_.color.float32[1] = 0.0f;
@@ -1570,7 +1782,38 @@ public:
 		if (renderPassActive_) { vkCmdEndRenderPass(cmd_); renderPassActive_ = false; }
 		vkEndCommandBuffer(cmd_);
 		VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &cmd_;
+		const double _ts = time_now_d();
 		vkQueueSubmit(queue_, 1, &si, fence_);
+		// Lightweight frame-time summary: recording and submit time against
+		// the waits, so growth shows up as CPU or GPU side.
+		const double _now = time_now_d();
+		diagSubmit_ += _now - _ts;
+		diagRecord_ += _ts - diagFrameStart_;
+		if (diagTimingFrames_ == 0) {
+			diagTimingStart_ = _now;
+		}
+		diagTimingFrames_++;
+		if (diagTimingFrames_ >= 60) {
+			const double elapsed = _now - diagTimingStart_;
+			const double fps = elapsed > 0.0 ? (diagTimingFrames_ - 1) / elapsed : 0.0;
+			xsdk_log_write("PERF frame=%d fps=%.2f acq=%.2f wait=%.2f reset=%.2f rec=%.2f sub=%.2f ms",
+				(int)frameCount_, fps, diagBeginAcquire_ * 1000.0 / diagTimingFrames_, diagBeginWait_ * 1000.0 / diagTimingFrames_,
+				diagBeginReset_ * 1000.0 / diagTimingFrames_, diagRecord_ * 1000.0 / diagTimingFrames_, diagSubmit_ * 1000.0 / diagTimingFrames_);
+			// Where rec went: emulation (CPU + GE processing + Flush), present/copy,
+			// UI, and the rest (input, screen update, submit).
+			{
+				const double frames = (double)diagTimingFrames_;
+				const V4XProfile::FrameCounters &pc = V4XProfile::g_frame;
+				const double timedMs = pc.emuMs + pc.presentMs + pc.copyMs + pc.uiMs;
+				xsdk_log_write("PERF recsplit emu=%.2f present=%.2f copy=%.2f ui=%.2f rest=%.2f ms",
+					pc.emuMs / frames, pc.presentMs / frames, pc.copyMs / frames, pc.uiMs / frames,
+					(diagRecord_ * 1000.0 - timedMs) / frames);
+				V4XProfile::ResetFrame();
+			}
+			diagBeginAcquire_ = diagBeginWait_ = diagBeginReset_ = 0;
+			diagRecord_ = diagSubmit_ = 0;
+			diagTimingFrames_ = 0;
+		}
 		// TEMP-DIAG (v4x menu investigation): periodic RT dumps. Disabled 2026-12-11:
 		// the vkQueueWaitIdle + BMP writes every 300 frames pollute frame-time
 		// measurements. Re-enable by removing the #if 0.
@@ -1588,6 +1831,46 @@ public:
 			if (sourceFbo_) DumpSourceBmp((int)frameCount_, sourceFbo_, "src");
 			if (lastOffscreenFbo_ && lastOffscreenFbo_ != sourceFbo_) DumpSourceBmp((int)frameCount_, lastOffscreenFbo_, "dst");
 			if (lastOffscreenFbo_ && lastOffscreenFbo_->hasDepth_) DumpDepthBmp((int)frameCount_, lastOffscreenFbo_);
+		}
+#endif
+		// Runtime-gated frame dumps: create game:/ppsspp/dump.marker to capture frames.
+		// Every 60th frame, bounded so a marker left in place can't fill the disk.
+#if V4X_DIAG_DUMPS
+		{
+			static int dumpBatches = 0;
+			const bool marker = File::Exists(Path("game:/ppsspp/dump.marker"));
+			if (marker && dumpBatches < 120) {
+				if ((frameCount_ % 60) == 0) {
+					dumpBatches++;
+					vkQueueWaitIdle(queue_);
+					DumpSwapBmp((int)frameCount_);
+					if (sourceFbo_) DumpSourceBmp((int)frameCount_, sourceFbo_, "mksrc");
+					if (lastOffscreenFbo_ && lastOffscreenFbo_ != sourceFbo_) DumpSourceBmp((int)frameCount_, lastOffscreenFbo_, "mkdst");
+					if (lastOffscreenFbo_ && lastOffscreenFbo_->hasDepth_) DumpDepthBmp((int)frameCount_, lastOffscreenFbo_);
+					for (size_t i = 0; i < frameTargets_.size(); i++) {
+						char prefix[16];
+						snprintf(prefix, sizeof(prefix), "tgt%u", (unsigned)i);
+						DumpSourceBmp((int)frameCount_, frameTargets_[i], prefix);
+					}
+					for (size_t i = 0; i < recentTargets_.size(); i++) {
+						char prefix[16];
+						snprintf(prefix, sizeof(prefix), "rec%u", (unsigned)i);
+						DumpSourceBmp((int)frameCount_, recentTargets_[i], prefix);
+					}
+					// TEMP-DIAG (Sonic Rivals composite): where the frame's draws went,
+					// and what the layer's eDRAM tracking did with them.
+					for (const DiagTargetCounts &t : diagTargets_)
+						xsdk_log_write("TEMP-DIAG tgtcount frame=%d fbo=%p ge=%u up=%u", (int)frameCount_, (void *)t.fbo, t.ge, t.up);
+					diagTargets_.clear();
+					const V4xEdramCounts ed = v4x_edram_counts();
+					xsdk_log_write("TEMP-DIAG edram frame=%d drawnBack=%u clearResolves=%u putOff=%u lateResolve=%u", (int)frameCount_,
+						ed.drawn_back - lastEdram_.drawn_back, ed.clear_resolves - lastEdram_.clear_resolves,
+						ed.resolves_put_off - lastEdram_.resolves_put_off, ed.late_resolves - lastEdram_.late_resolves);
+					lastEdram_ = ed;
+				}
+			}
+			if (g_v4xLevelDumpCountdown > 0)
+				g_v4xLevelDumpCountdown--;
 		}
 #endif
 #if PPSSPP_TEMP_DIAG
@@ -1617,8 +1900,10 @@ public:
 	PresentMode GetCurrentPresentMode() const override { return PresentMode::FIFO; }
 
 
+#if PPSSPP_TEMP_DIAG || V4X_DIAG_DUMPS
 	[[maybe_unused]] void DumpSourceBmp(int frame, V4XFramebuffer *fbo, const char *prefix) {
 		if (!fbo || !fbo->image_) return;
+		xsdk_log_write("V4X: dumpfbo frame=%d fbo=%p view=%llx prefix=%s", frame, (void *)fbo, (unsigned long long)fbo->view_, prefix);
 		const uint32_t w = (uint32_t)fbo->Width(), h = (uint32_t)fbo->Height();
 		const VkDeviceSize size = (VkDeviceSize)w * h * 4;
 		VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -1905,13 +2190,25 @@ public:
 		vkFreeCommandBuffers(device_, pool, 1, &cmd); vkDestroyCommandPool(device_, pool, nullptr);
 		vkFreeMemory(device_, mem, nullptr); vkDestroyBuffer(device_, buf, nullptr);
 	}
+#endif
 
 	void Clear(Aspect aspects, uint32_t colorval, float depthVal, int stencilVal) override {
 		if (!inFrame_ || !renderPassActive_) return;
+#if PPSSPP_TEMP_DIAG
 		diagFrameClears_++;
 		diagDrawsSinceClear_ = 0;
 		if (aspects & Aspect::DEPTH_BIT) diagFrameDepthClears_++;
 		if (aspects & Aspect::COLOR_BIT) diagLastClearColor_ = colorval;
+		// TEMP-DIAG (Sonic Rivals composite): which target gets color-cleared, with what.
+		{
+			static int clearLogs = 0;
+			if ((aspects & Aspect::COLOR_BIT) && clearLogs < 20000) {
+				clearLogs++;
+				xsdk_log_write("V4X: clear f=%d fbo=%p col=%08x sc=%d,%d %dx%d", (int)frameCount_, (void *)targetFramebuffer_, colorval,
+					(int)scissor_.offset.x, (int)scissor_.offset.y, (int)scissor_.extent.width, (int)scissor_.extent.height);
+			}
+		}
+#endif
 		std::vector<VkClearAttachment> attachments;
 		if (aspects & Aspect::COLOR_BIT) {
 			VkClearAttachment ca{}; ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ca.colorAttachment = 0;
@@ -1956,9 +2253,12 @@ public:
 			const VkImageView view = srcObject ? ((V4XTexture *)srcObject)->view_ : VK_NULL_HANDLE;
 			return V4XValidHandle((uint64_t)view) ? (uint64_t)view : (uint64_t)nullImageView_;
 		}
-		case NativeObject::BOUND_TEXTURE0_IMAGEVIEW:
-		case NativeObject::BOUND_TEXTURE1_IMAGEVIEW: {
+		case NativeObject::BOUND_TEXTURE0_IMAGEVIEW: {
 			const VkImageView view = V4XValidHandle((uint64_t)nativeView_) ? nativeView_ : (boundTexture_ ? boundTexture_->view_ : VK_NULL_HANDLE);
+			return V4XValidHandle((uint64_t)view) ? (uint64_t)view : (uint64_t)nullImageView_;
+		}
+		case NativeObject::BOUND_TEXTURE1_IMAGEVIEW: {
+			const VkImageView view = boundTexture1_ ? boundTexture1_->view_ : VK_NULL_HANDLE;
 			return V4XValidHandle((uint64_t)view) ? (uint64_t)view : (uint64_t)nullImageView_;
 		}
 		case NativeObject::BOUND_FRAMEBUFFER_COLOR_IMAGEVIEW_ALL_LAYERS:
@@ -1997,17 +2297,48 @@ private:
 	VkSurfaceKHR surface_ = VK_NULL_HANDLE;
 	VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
 	VkRenderPass renderPass_ = VK_NULL_HANDLE;
+	// LOAD variant of the swapchain pass: the display buffer is cleared once per
+	// frame, and later passes must keep what earlier passes drew into it.
+	VkRenderPass renderPassLoad_ = VK_NULL_HANDLE;
 	VkRenderPass gameRenderPass_ = VK_NULL_HANDLE;
 	std::vector<VkImage> swapImages_;
 	std::vector<VkImageView> swapViews_;
 	std::vector<VkFramebuffer> swapFramebuffers_;
+	std::vector<VkFramebuffer> swapFramebuffersLoad_;
+	bool swapCleared_ = false;
+	// Offscreen targets bound this frame, for the marker dumps.
+	std::vector<V4XFramebuffer *> frameTargets_;
+	// TEMP-DIAG (Sonic Rivals composite): the last few 480x272 targets bound, across
+	// frames, so the display buffers are dumped even in frames that don't bind them.
+	std::vector<V4XFramebuffer *> recentTargets_;
 	uint32_t swapImageCount_ = 0, curImageIndex_ = 0, swapW_ = 1280, swapH_ = 720;
 	bool initialized_ = false, inFrame_ = false, renderPassActive_ = false;
 	bool recording_ = false, haveImage_ = false;
 	int frameCount_ = 0;
 	uint32_t diagFrameDraws_ = 0, diagFrameClears_ = 0, diagFrameDepthClears_ = 0, diagFrameBinds_ = 0, diagDrawsSinceClear_ = 0;
 	double diagBeginWait_ = 0, diagBeginAcquire_ = 0, diagBeginReset_ = 0;
+	// Frame-time summary: where a frame's time goes, averaged over 60.
+	double diagFrameStart_ = 0, diagRecord_ = 0, diagSubmit_ = 0;
+	double diagTimingStart_ = 0;
+	int diagTimingFrames_ = 0;
 	uint32_t diagLastClearColor_ = 0;
+	// TEMP-DIAG (Sonic Rivals composite): draws per target this frame, split GE / UI,
+	// and the layer's eDRAM counters as of the last dump.
+	struct DiagTargetCounts { V4XFramebuffer *fbo; uint32_t ge; uint32_t up; };
+	std::vector<DiagTargetCounts> diagTargets_;
+	V4xEdramCounts lastEdram_{};
+#if PPSSPP_TEMP_DIAG
+	// TEMP-DIAG (Sonic Rivals composite): count a draw into the current target. Only
+	// on dumped frames, so the list is one frame's.
+	void DiagCountDraw(bool ui) {
+		if ((frameCount_ % 60) != 0) return;
+		for (auto &t : diagTargets_) {
+			if (t.fbo == targetFramebuffer_) { if (ui) t.up++; else t.ge++; return; }
+		}
+		if (diagTargets_.size() < 8)
+			diagTargets_.push_back(DiagTargetCounts{ targetFramebuffer_, ui ? 0u : 1u, ui ? 1u : 0u });
+	}
+#endif
 	VkViewport viewport_{};
 	VkRect2D scissor_{};
 	VkClearValue swapClear_{};
@@ -2031,6 +2362,8 @@ private:
 	VkDeviceSize boundVBOffset_ = 0, boundIBOffset_ = 0, boundLitOffset_ = 0;
 	size_t dynamicUBOSize_ = 0;
 	V4XTexture *boundTexture_ = nullptr;
+	// Second sampler slot: the palette of a depal shader (bound at slot 1).
+	V4XTexture *boundTexture1_ = nullptr;
 	V4XFramebuffer *sourceFbo_ = nullptr;
 	VkImageView nativeView_ = VK_NULL_HANDLE;
 	V4XSamplerState *boundSampler_ = nullptr;

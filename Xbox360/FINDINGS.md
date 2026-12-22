@@ -1056,3 +1056,11 @@ float multiply; vmaddfp with a zero addend changes the sign of zero),
 Vec4Min/Max need vfpu_minmax_key semantics, Vec4Div has no vector divide,
 and Shuffle/Blend need VPERM tables. The JIT half is console-testable
 only (Xenia cannot run the PPC JIT).
+
+2026-12-22 | Xenia JIT probe |
+    CPUCore=3 under xsdk_xenia: the PPC JIT backend is created and Sonic
+    Rivals boots without crashing (60 fps in the menu, no draws), but
+    nothing is shown on screen. So the JIT stays console-only; Xenia is for
+    CPUCore=2 (IR interpreter) functional tests. Recsplit instrumentation
+    (`PERF recsplit emu= present= copy= ui= rest=`) runs there: at the boot
+    scene emu=24.4 of rec=27.6 ms, present/copy/ui ~0.2 ms combined.

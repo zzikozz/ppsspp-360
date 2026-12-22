@@ -24,6 +24,7 @@ using namespace std::placeholders;
 #include "Common/System/NativeApp.h"
 #include "Common/Render/TextureAtlas.h"
 #include "Common/GPU/OpenGL/GLFeatures.h"
+#include "Common/GPU/Vulkan4Xenon/V4XProfile.h"
 #include "Common/File/FileUtil.h"
 #include "Common/File/VFS/VFS.h"
 #include "Common/Log/LogManager.h"
@@ -321,8 +322,9 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
 	coreParam.cpuCore = (CPUCore)g_Config.iCpuCore;
 	coreParam.bUseVertexDecoderJit = System_GetPropertyBool(SYSPROP_CAN_JIT);
 #if PPSSPP_PLATFORM(XBOX360)
-	// The vertex decoder JIT has no PPC backend; the frontend also forces
-	// bVertexDecoderJit off in the config.
+	// The PPC vertex decoder JIT is not hardened: it broke rendering
+	// (AC text, incomplete Daxter geometry) with no speed gain on console.
+	// Keep the software steps until it is fixed and re-validated.
 	coreParam.bUseVertexDecoderJit = false;
 #endif
 	coreParam.gpuCore = GPUCORE_GLES;
@@ -1930,7 +1932,7 @@ ScreenRenderFlags EmuScreen::render(ScreenRenderMode mode) {
 	if (gameOnOutput_) {
 		drawGameOnOutputMessage();
 	} else if (gpu) {
-		gpu->CopyDisplayToOutput(displayLayoutConfig);
+		V4X_PROFILE_STMT(V4XProfile::g_frame.copyMs, gpu->CopyDisplayToOutput(displayLayoutConfig));
 	}
 
 	// Reset the viewport. Needed in case Cardboard or something similar was enabled.
@@ -1957,7 +1959,7 @@ ScreenRenderFlags EmuScreen::render(ScreenRenderMode mode) {
 			draw->Clear(Draw::Aspect::COLOR_BIT, clearColor_, 0.0f, 0);
 		}
 		cardboardDisableButton_->SetVisibility(displayLayoutConfig.bEnableCardboardVR ? UI::V_VISIBLE : UI::V_GONE);
-		renderUI();
+		V4X_PROFILE_STMT(V4XProfile::g_frame.uiMs, renderUI());
 	}
 
 	if (chatMenu_ && (chatMenu_->GetVisibility() == UI::V_VISIBLE)) {
@@ -2043,7 +2045,7 @@ ScreenRenderFlags EmuScreen::RunEmulation(bool skipBufferEffects) {
 			}
 		}
 
-		PSP_RunLoopWhileState();
+		V4X_PROFILE_STMT(V4XProfile::g_frame.emuMs, PSP_RunLoopWhileState());
 
 		// Hopefully, after running, coreState is now CORE_NEXTFRAME
 		switch (coreState) {
@@ -2084,8 +2086,8 @@ ScreenRenderFlags EmuScreen::RunEmulation(bool skipBufferEffects) {
 
 		if (gpu) {
 			// Run post processing and other passes.
-			gpu->PrepareCopyDisplayToOutput(displayLayoutConfig);
-			gpu->EndHostFrame();
+			V4X_PROFILE_STMT(V4XProfile::g_frame.presentMs, gpu->PrepareCopyDisplayToOutput(displayLayoutConfig));
+			V4X_PROFILE_STMT(V4XProfile::g_frame.presentMs, gpu->EndHostFrame());
 
 			// The right time to run this
 			if (ScreenshotNotifyPostGameRender(draw) && skipBufferEffects) {
