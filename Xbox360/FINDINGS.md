@@ -1032,6 +1032,11 @@ PPC asm trap: for LVX/STVX only `rA = 0` is a literal zero. `rB = r0`
 adds r0's value, which is whatever earlier code left there (MFLR and
 others write it). Use `LVX(vd, R0, base)` / `STVX(vd, R0, base)`.
 
+Two more encoding bugs the executed tests caught (all fixed): vperm's XO
+is 0x2B, not 0x6B (bit 6 is the low bit of the vC field), and for
+vcfsx/vcfux/vctsxs/vctuxs the UIMM lives in the vA field with the source
+vector in vB (the emitter had them swapped).
+
 JIT (Core/MIPS/PPC/PPCJit.cpp):
 - MIPSState f/v is now 16-byte aligned (alignas(16)); f/v are contiguous,
   so a Vec4 operand at a register number that is a multiple of 4 is a

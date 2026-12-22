@@ -4,6 +4,7 @@
 // observable on the Windows host without a 360.
 
 #include "Common/PPCEmitter.h"
+#include "Core/MIPS/PPC/PPCVec4Perm.h"
 
 #include "host.h"
 
@@ -27,6 +28,9 @@ using FnPtr = void (*)(u32*);
 
 int g_failures = 0;
 int g_checks = 0;
+
+// Sign bits for the Vec4 multiply/scale sequence tests (see the JIT's VMX lowering).
+alignas(16) static const u32 kVmxSignMask[4] = { 0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u };
 
 void Check(const char* name, bool ok, u64 got, u64 want) {
     ++g_checks;
@@ -675,6 +679,137 @@ int main() {
         reinterpret_cast<FnVec3>(g)(nanv, c, (float *)out3);
         const bool ok3 = out3[0] == 0 && out3[1] == 0 && out3[2] == 0 && out3[3] == 0;
         Check("vmx vcmpgtfp nan", ok3, ok3 ? 1 : 0, 1);
+    }
+
+    // 33. VMX: the JIT's Vec4Mul sequence (vmaddfp + zero-sign fix) matches scalar *
+    {
+        using FnVec3 = void (*)(const float *, const float *, float *);
+        auto emitMulSeq = [&]() {
+            e.LVX(V0, R0, R3);
+            e.LVX(V1, R0, R4);
+            e.VXOR(V3, V3, V3);
+            e.VMADDFP(V2, V0, V1, V3);
+            e.VCMPEQFP(V4, V2, V3);
+            e.VXOR(V5, V0, V1);
+            e.LI32(R7, (u32)(uintptr_t)kVmxSignMask);
+            e.LVX(V6, R0, R7);
+            e.VAND(V5, V5, V6);
+            e.VAND(V5, V5, V4);
+            e.VOR(V2, V2, V5);
+            e.STVX(V2, R0, R5);
+        };
+        const u8 *const b = e.GetCodePtr();
+        emitMulSeq();
+        e.BLR();
+        e.FlushIcacheFrom(b);
+        alignas(16) const float ma[4] = { 1.5f, -2.0f, 0.0f, -0.0f };
+        alignas(16) const float mb[4] = { 2.0f, 3.0f, -1.0f, 5.0f };
+        alignas(16) float mout[4] = {};
+        reinterpret_cast<FnVec3>(b)(ma, mb, mout);
+        bool ok = true;
+        for (int i = 0; i < 4; i++) {
+            float want = ma[i] * mb[i];
+            u32 wantBits, gotBits;
+            std::memcpy(&wantBits, &want, 4);
+            std::memcpy(&gotBits, &mout[i], 4);
+            ok = ok && wantBits == gotBits;
+        }
+        Check("vmx vec4mul seq", ok, ok ? 1 : 0, 1);
+
+        // The scale variant: splat lane 2 of the second quad, then multiply.
+        const u8 *const d = e.GetCodePtr();
+        e.LVX(V0, R0, R3);
+        e.LVX(V1, R0, R4);
+        e.VSPLTW(V1, V1, 2);
+        e.VXOR(V3, V3, V3);
+        e.VMADDFP(V2, V0, V1, V3);
+        e.VCMPEQFP(V4, V2, V3);
+        e.VXOR(V5, V0, V1);
+        e.LI32(R7, (u32)(uintptr_t)kVmxSignMask);
+        e.LVX(V6, R0, R7);
+        e.VAND(V5, V5, V6);
+        e.VAND(V5, V5, V4);
+        e.VOR(V2, V2, V5);
+        e.STVX(V2, R0, R5);
+        e.BLR();
+        e.FlushIcacheFrom(d);
+        alignas(16) const float sa[4] = { 0.0f, -0.0f, 2.5f, -1.25f };
+        alignas(16) const float sb[4] = { 1.0f, 2.0f, -2.0f, 4.0f };  // lane 2 = -2
+        alignas(16) float sout[4] = {};
+        reinterpret_cast<FnVec3>(d)(sa, sb, sout);
+        bool ok2 = true;
+        for (int i = 0; i < 4; i++) {
+            float want = sa[i] * sb[2];
+            u32 wantBits, gotBits;
+            std::memcpy(&wantBits, &want, 4);
+            std::memcpy(&gotBits, &sout[i], 4);
+            ok2 = ok2 && wantBits == gotBits;
+        }
+        Check("vmx vec4scale seq", ok2, ok2 ? 1 : 0, 1);
+    }
+
+    // 34. VMX: the JIT's Vec4Blend/Vec4Shuffle VPERM sequences over every mask/shuffle
+    {
+        using FnVec3 = void (*)(const float *, const float *, float *);
+        alignas(16) const float ba[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+        alignas(16) const float bb[4] = { 10.0f, 20.0f, 30.0f, 40.0f };
+        alignas(16) float bout[4] = {};
+        bool blendOk = true;
+        for (int mask = 0; mask < 16; mask++) {
+            const u8 *const p = e.GetCodePtr();
+            e.LVX(V0, R0, R3);
+            e.LVX(V1, R0, R4);
+            e.LI32(R7, (u32)(uintptr_t)vec4PermTables.blend[mask]);
+            e.LVX(V2, R0, R7);
+            e.VPERM(V3, V0, V1, V2);
+            e.STVX(V3, R0, R5);
+            e.BLR();
+            e.FlushIcacheFrom(p);
+            reinterpret_cast<FnVec3>(p)(ba, bb, bout);
+            for (int i = 0; i < 4; i++) {
+                const float want = ((mask >> i) & 1) ? bb[i] : ba[i];
+                blendOk = blendOk && bout[i] == want;
+            }
+        }
+        Check("vmx vec4blend table", blendOk, blendOk ? 1 : 0, 1);
+
+        bool shuffleOk = true;
+        for (int shuf = 0; shuf < 256; shuf++) {
+            const u8 *const p = e.GetCodePtr();
+            e.LVX(V0, R0, R3);
+            e.LI32(R7, (u32)(uintptr_t)vec4PermTables.shuffle[shuf]);
+            e.LVX(V2, R0, R7);
+            e.VPERM(V3, V0, V0, V2);
+            e.STVX(V3, R0, R5);
+            e.BLR();
+            e.FlushIcacheFrom(p);
+            reinterpret_cast<FnVec3>(p)(ba, ba, bout);
+            for (int i = 0; i < 4; i++) {
+                const float want = ba[(shuf >> (i * 2)) & 3];
+                shuffleOk = shuffleOk && bout[i] == want;
+            }
+        }
+        Check("vmx vec4shuffle table", shuffleOk, shuffleOk ? 1 : 0, 1);
+    }
+
+    // 35. VMX: vcfsx matches (float)int * 2^-scale
+    {
+        using FnVec2 = void (*)(const u32 *, float *);
+        const u8 *const b = e.GetCodePtr();
+        e.LVX(V0, R0, R3);
+        e.VCFSX(V1, 3, V0);
+        e.STVX(V1, R0, R4);
+        e.BLR();
+        e.FlushIcacheFrom(b);
+        alignas(16) const u32 in[4] = { 1, 0xFFFFFFF0u, 0x7FFFFFFFu, 0x80000000u };  // 1, -16, INT_MAX, INT_MIN
+        alignas(16) float out[4] = {};
+        reinterpret_cast<FnVec2>(b)(in, out);
+        bool ok = true;
+        for (int i = 0; i < 4; i++) {
+            const float want = (float)(int)in[i] * (1.0f / 8.0f);
+            ok = ok && out[i] == want;
+        }
+        Check("vmx vcfsx scaled", ok, ok ? 1 : 0, 1);
     }
 
     const std::size_t used = (std::size_t)(e.GetCodePtr() - static_cast<u8*>(host::PoolBase()));

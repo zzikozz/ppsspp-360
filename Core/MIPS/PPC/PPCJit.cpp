@@ -38,6 +38,7 @@ extern "C" {
 #include "Core/MIPS/MIPSTables.h"
 #include "Core/MIPS/MIPSVFPUUtils.h"
 #include "Core/MIPS/PPC/PPCJit.h"
+#include "Core/MIPS/PPC/PPCVec4Perm.h"
 #include "Core/MIPS/IR/IRInterpreter.h"
 #include "Core/MIPS/JitCommon/JitCommon.h"
 #include "Core/MIPS/JitCommon/JitState.h"
@@ -820,6 +821,27 @@ void PPCJitBackend::CompIR_VecAssign(IRInst inst) {
 		VecLoadConst(V0, vec4InitValues[inst.src1]);
 		VecStore(V0, inst.dest);
 		break;
+	case IROp::Vec4Shuffle:
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		VecLoadConst(V1, vec4PermTables.shuffle[inst.src2 & 0xFF]);
+		VPERM(V2, V0, V0, V1);
+		VecStore(V2, inst.dest);
+		break;
+	case IROp::Vec4Blend:
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1) || !Vec4Aligned(inst.src2)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		VecLoad(V1, inst.src2);
+		VecLoadConst(V2, vec4PermTables.blend[inst.constant & 0xF]);
+		VPERM(V3, V0, V1, V2);
+		VecStore(V3, inst.dest);
+		break;
 	default:
 		CompIR_Generic(inst);
 		break;
@@ -881,6 +903,47 @@ void PPCJitBackend::CompIR_VecArith(IRInst inst) {
 		VecLoadConst(V1, noSignMask);
 		VAND(V2, V0, V1);
 		VecStore(V2, inst.dest);
+		break;
+	case IROp::Vec4Mul:
+	case IROp::Vec4Scale:
+	{
+		// VMX has no plain float multiply, and vmaddfp with a +0 addend turns a
+		// -0.0 product into +0.0, so put the operands' sign back on zero lanes.
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		if (inst.op == IROp::Vec4Mul && !Vec4Aligned(inst.src2)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		if (inst.op == IROp::Vec4Mul) {
+			VecLoad(V1, inst.src2);
+		} else {
+			// The scalar can be any lane of any register: load its aligned quad, then splat.
+			VecLoad(V1, inst.src2 & ~3);
+			VSPLTW(V1, V1, inst.src2 & 3);
+		}
+		VXOR(V3, V3, V3);
+		VMADDFP(V2, V0, V1, V3);
+		VCMPEQFP(V4, V2, V3);
+		VXOR(V5, V0, V1);
+		VecLoadConst(V6, signBits);
+		VAND(V5, V5, V6);
+		VAND(V5, V5, V4);
+		VOR(V2, V2, V5);
+		VecStore(V2, inst.dest);
+		break;
+	}
+	case IROp::Vec4CvtScaledSW:
+		if (!Vec4Aligned(inst.dest) || !Vec4Aligned(inst.src1)) {
+			CompIR_Generic(inst);
+			return;
+		}
+		VecLoad(V0, inst.src1);
+		VCFSX(V1, inst.src2 & 0x1F, V0);
+		VecStore(V1, inst.dest);
 		break;
 	default:
 		CompIR_Generic(inst);

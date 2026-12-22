@@ -375,13 +375,15 @@ public:
 	void VSPLTB(PPCVRReg vd, PPCVRReg vb, int uimm) { Emit(0x1000020Cu | Reg(vd) | RegB(vb) | ((u32)(uimm & 15) << 16)); }
 	void VSPLTISW(PPCVRReg vd, int simm) { Emit(0x1000038Cu | Reg(vd) | (((u32)simm & 0x1F) << 16)); }
 	// vcfsx/vcfux/vctsxs/vctuxs vd,uimm,vb: the UIMM sits in the VB field, the source in VA.
-	void VCFSX(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000034Au | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
-	void VCFUX(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000030Au | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
-	void VCTSXS(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x100003CAu | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
-	void VCTUXS(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000038Au | Reg(vd) | RegA(vb) | ((u32)(uimm & 31) << 11)); }
+	// vcfsx/vcfux/vctsxs/vctuxs vD,vB,UIMM: the immediate sits in the vA field.
+	void VCFSX(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000034Au | Reg(vd) | RegB(vb) | ((u32)(uimm & 31) << 16)); }
+	void VCFUX(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000030Au | Reg(vd) | RegB(vb) | ((u32)(uimm & 31) << 16)); }
+	void VCTSXS(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x100003CAu | Reg(vd) | RegB(vb) | ((u32)(uimm & 31) << 16)); }
+	void VCTUXS(PPCVRReg vd, int uimm, PPCVRReg vb) { Emit(0x1000038Au | Reg(vd) | RegB(vb) | ((u32)(uimm & 31) << 16)); }
 	void VMADDFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vc, PPCVRReg vb) { Emit(0x1000082Eu | Reg(vd) | RegA(va) | RegB(vb) | RegC(vc)); }
 	void VNMSUBFP(PPCVRReg vd, PPCVRReg va, PPCVRReg vc, PPCVRReg vb) { Emit(0x1000082Fu | Reg(vd) | RegA(va) | RegB(vb) | RegC(vc)); }
-	void VPERM(PPCVRReg vd, PPCVRReg va, PPCVRReg vb, PPCVRReg vc) { Emit(0x1000006Bu | Reg(vd) | RegA(va) | RegB(vb) | RegC(vc)); }
+	// vperm vD,vA,vB,vC - the XO is 0x2B; bit 6 belongs to the vC field.
+	void VPERM(PPCVRReg vd, PPCVRReg va, PPCVRReg vb, PPCVRReg vc) { Emit(0x1000002Bu | Reg(vd) | RegA(va) | RegB(vb) | RegC(vc)); }
 	void VSLDOI(PPCVRReg vd, PPCVRReg va, PPCVRReg vb, int sh) { Emit(0x1000002Cu | Reg(vd) | RegA(va) | RegB(vb) | ((u32)(sh & 15) << 6)); }
 	void VMRGHW(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000008Cu | Reg(vd) | RegA(va) | RegB(vb)); }
 	void VMRGLW(PPCVRReg vd, PPCVRReg va, PPCVRReg vb) { Emit(0x1000018Cu | Reg(vd) | RegA(va) | RegB(vb)); }
