@@ -154,3 +154,40 @@ Parked while the console is off, then:
 3. Frameskip smoke test under Xenia.
 4. Finish the profile split (C) so the next console run attributes the cost.
 5. Repo hygiene pass (D) - can start now, it is independent of everything.
+
+## Progress log
+
+- 2026-12-22 (Xenia, interpreter): savestate **save** works
+  (`ULUS10195_1.00_0.ppst`, 8.7 MB). The savestate icon screenshot fails
+  ("Failed to take a screenshot for the savestate!"): the V4X
+  DrawContext has no `CopyFramebufferToMemory`, so
+  `ReadFramebufferForDebug` cannot read the display framebuffer back.
+  This also affects user screenshots.
+- 2026-12-22 (Xenia, interpreter): savestate **load** at boot
+  (`AutoLoadSaveState = 2`) restores the state (framebuffer uploads,
+  achievement data) but the emulator then stops advancing (WATCHDOG
+  `stalled=1,2,3`, flips frozen, "Waiting thread for 3 that was already
+  waiting"). The state was saved mid-mash from the pause menu, so a
+  controlled save point is needed before calling it a load bug.
+- 2026-12-22: profile split landed (see commit). Sonic race under Xenia
+  (interpreter): ~34k HW draws vs 3.8k SW draws per 60 frames; HW path
+  ~440 ms of the ~520 ms Flush window; SW transform ~27 ms; recsplit at
+  boot emu=24.4 of rec=27.6 ms with present/copy/ui ~0.2 ms.
+- 2026-12-22 (Xenia, interpreter): frameskip (`[Graphics] FrameSkip = 1`)
+  runs without crashing, but the GE still processes every draw: the swsplit
+  counts in the race window are identical to the no-frameskip run
+  (swn=3840, hwn~32k per 60 frames). PPSSPP frameskip only skips the GPU
+  submission, so it does not help a CPU-bound scene - it is a GPU-side
+  mitigation, not a CPU one.
+- 2026-12-22 (Xenia, user-verified): settings persist across a relaunch
+  (language changed to French and survived exit/restart).
+- 2026-12-22 (Xenia, user-verified): V4X `CopyFramebufferToMemory` implemented
+  (copy to host-visible buffer, BGRA->RGBA swap for the BGRA framebuffer).
+  The savestate thumbnail now renders in the menu.
+- 2026-12-22 (Xenia, user-verified): the FPS/Speed counter no longer blanks
+  the game image. Root cause: thin3d dynamic uniforms were all written at
+  offset 0 of one UBO that the Vulkan4Xenon layer reads at replay, so the UI
+  text draw overwrote the presentation quad's matrix. Fixed with a
+  `UNIFORM_BUFFER_DYNAMIC` binding and a per-frame UBO arena (256-byte slices).
+- 2026-12-22 (Xenia): user reports loading a savestate shows an error; need
+  the exact dialog text, slot and log from the failing attempt to diagnose.

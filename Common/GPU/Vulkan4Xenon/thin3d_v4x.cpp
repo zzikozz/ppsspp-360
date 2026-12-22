@@ -258,7 +258,7 @@ static std::vector<VkDescriptorSetLayoutBinding> V4XPipelineBindings(bool game) 
 	} else {
 		// ShaderWriter puts thin3d uniform blocks at 0 and textures at 1.
 		// Two sampler slots: a depal shader samples both its indexed texture and the palette.
-		add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+		add(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
 		add(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
 		add(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
 	}
@@ -552,6 +552,8 @@ public:
 		for (V4XBuffer *b : upExtraBuffers_) delete b;
 		upExtraBuffers_.clear();
 		delete upBuffer_; upBuffer_ = nullptr;
+		for (V4XBuffer *b : dynamicUBOExtraBuffers_) delete b;
+		dynamicUBOExtraBuffers_.clear();
 		delete dynamicUBO_; dynamicUBO_ = nullptr;
 		for (auto *ubo : gameUBOs_) delete ubo;
 		gameUBOs_.clear();
@@ -1272,6 +1274,112 @@ public:
 	}
 	void GetFramebufferDimensions(Framebuffer *fbo, int *w, int *h) override { if (fbo) { *w = fbo->Width(); *h = fbo->Height(); } else { *w = (int)swapW_; *h = (int)swapH_; } }
 
+	// Backs debugger, savestate-icon and screenshot readbacks. V4X framebuffer
+	// images are RGBA8 in GENERAL layout: copy to a host-visible buffer, then hand
+	// the rows out with the caller's stride. Synchronous, they are debug-only paths.
+	bool CopyFramebufferToMemory(Framebuffer *src, Aspect aspect, int x, int y, int w, int h, DataFormat format, void *pixels, int pixelStride, ReadbackMode mode, const char *tag) override {
+		if (!src || !pixels || aspect != Aspect::COLOR_BIT || format != DataFormat::R8G8B8A8_UNORM || mode != ReadbackMode::BLOCK)
+			return false;
+		V4XFramebuffer *fbo = (V4XFramebuffer *)src;
+		// A barrier on the image while a render pass records into it would be invalid.
+		if (!fbo->image_ || renderPassActive_)
+			return false;
+		const int fw = (int)fbo->Width(), fh = (int)fbo->Height();
+		x = std::max(0, std::min(x, fw));
+		y = std::max(0, std::min(y, fh));
+		w = std::min(w, fw - x);
+		h = std::min(h, fh - y);
+		if (w <= 0 || h <= 0 || pixelStride < w)
+			return false;
+
+		const VkDeviceSize size = (VkDeviceSize)w * (VkDeviceSize)h * 4;
+		VkBuffer buf = VK_NULL_HANDLE;
+		VkDeviceMemory mem = VK_NULL_HANDLE;
+		VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+		bci.size = size;
+		bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		if (vkCreateBuffer(device_, &bci, nullptr, &buf) != VK_SUCCESS)
+			return false;
+		VkMemoryRequirements mr{};
+		vkGetBufferMemoryRequirements(device_, buf, &mr);
+		VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+		mai.allocationSize = mr.size;
+		mai.memoryTypeIndex = FindMemoryType(physicalDevice_, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+		if (vkAllocateMemory(device_, &mai, nullptr, &mem) != VK_SUCCESS) {
+			vkDestroyBuffer(device_, buf, nullptr);
+			return false;
+		}
+		vkBindBufferMemory(device_, buf, mem, 0);
+
+		VkCommandPool pool = VK_NULL_HANDLE;
+		VkCommandPoolCreateInfo pci{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+		pci.queueFamilyIndex = 0;
+		vkCreateCommandPool(device_, &pci, nullptr, &pool);
+		VkCommandBuffer cmd = VK_NULL_HANDLE;
+		VkCommandBufferAllocateInfo cbai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+		cbai.commandPool = pool;
+		cbai.commandBufferCount = 1;
+		vkAllocateCommandBuffers(device_, &cbai, &cmd);
+		VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+		vkBeginCommandBuffer(cmd, &bi);
+		VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+		b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = fbo->image_;
+		b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+		b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+		VkBufferImageCopy region{};
+		region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+		region.imageOffset = { x, y, 0 };
+		region.imageExtent = { (uint32_t)w, (uint32_t)h, 1 };
+		vkCmdCopyImageToBuffer(cmd, fbo->image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &region);
+		// The render passes expect GENERAL; leave the image as it was found.
+		b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+		b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+		vkEndCommandBuffer(cmd);
+		VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+		si.commandBufferCount = 1;
+		si.pCommandBuffers = &cmd;
+		vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+		vkQueueWaitIdle(queue_);
+
+		bool ok = false;
+		void *data = nullptr;
+		if (vkMapMemory(device_, mem, 0, size, 0, &data) == VK_SUCCESS && data) {
+			// The V4X framebuffer images are BGRA; the caller asked for RGBA.
+			const bool swapRB = fbo->vkFormat_ == VK_FORMAT_B8G8R8A8_UNORM;
+			for (int row = 0; row < h; row++) {
+				const u8 *srcRow = (const u8 *)data + (size_t)row * (size_t)w * 4;
+				u8 *dstRow = (u8 *)pixels + (size_t)row * (size_t)pixelStride * 4;
+				if (swapRB) {
+					for (int px = 0; px < w; px++) {
+						dstRow[px * 4 + 0] = srcRow[px * 4 + 2];
+						dstRow[px * 4 + 1] = srcRow[px * 4 + 1];
+						dstRow[px * 4 + 2] = srcRow[px * 4 + 0];
+						dstRow[px * 4 + 3] = srcRow[px * 4 + 3];
+					}
+				} else {
+					std::memcpy(dstRow, srcRow, (size_t)w * 4);
+				}
+			}
+			vkUnmapMemory(device_, mem);
+			ok = true;
+		}
+		vkFreeCommandBuffers(device_, pool, 1, &cmd);
+		vkDestroyCommandPool(device_, pool, nullptr);
+		vkFreeMemory(device_, mem, nullptr);
+		vkDestroyBuffer(device_, buf, nullptr);
+		xsdk_log_write("V4X: readback %s %dx%d at %d,%d -> %s", tag ? tag : "?", w, h, x, y, ok ? "ok" : "failed");
+		return ok;
+	}
+
 	void SetScissorRect(int left, int top, int width, int height) override { scissor_.offset = {left, top}; scissor_.extent = {(uint32_t)width, (uint32_t)height}; if (inFrame_) vkCmdSetScissor(cmd_, 0, 1, &scissor_); }
 	void SetViewport(const Viewport &viewport) override { viewport_.x = viewport.TopLeftX; viewport_.y = viewport.TopLeftY; viewport_.width = viewport.Width; viewport_.height = viewport.Height; viewport_.minDepth = viewport.MinDepth; viewport_.maxDepth = viewport.MaxDepth; if (inFrame_) vkCmdSetViewport(cmd_, 0, 1, &viewport_); }
 	void SetBlendFactor(float color[4]) override {
@@ -1334,17 +1442,18 @@ public:
 #if PPSSPP_TEMP_DIAG
 		if (size > (16u << 20)) xsdk_log_write("V4X: dynamicUBO %u bytes", (unsigned)size);
 #endif
-		if (!dynamicUBO_ || dynamicUBO_->size_ < size) {
-			delete dynamicUBO_;
-			dynamicUBO_ = new V4XBuffer(device_, physicalDevice_, std::max(size, (size_t)256), UNIFORM);
-		}
-		dynamicUBO_->Write((const uint8_t *)ub, 0, size);
-		dynamicUBOSize_ = size;
+		size_t offset = 0;
+		V4XBuffer *arena = nullptr;
+		if (!AllocDynamicUniforms(size, &offset, &arena)) return;
+		arena->Write((const uint8_t *)ub, offset, size);
+		dynamicUBOCurrentOffset_ = offset;
+		if (size > dynamicUBORange_) dynamicUBORange_ = size;
 		if (curPipeline_ && curPipeline_->hasUBO_ && curPipeline_->descSet_) {
 			UpdateUBODescriptor(curPipeline_);
 			if (inFrame_) {
 				VkDescriptorSet s = curPipeline_->curSet_ ? curPipeline_->curSet_ : curPipeline_->descSet_;
-				vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->layout_, 0, 1, &s, 0, nullptr);
+				const uint32_t dynamicOffset = (uint32_t)dynamicUBOCurrentOffset_;
+				vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->layout_, 0, 1, &s, 1, &dynamicOffset);
 			}
 		}
 	}
@@ -1370,13 +1479,50 @@ public:
 		}
 		return defaultSampler_;
 	}
+	// Uniform blocks are read when the frame executes, like vertex data in UpAlloc:
+	// every update gets its own slice, so a later UI/game draw cannot overwrite the
+	// uniforms an earlier draw still needs at replay.
+	bool AllocDynamicUniforms(size_t size, size_t *offset, V4XBuffer **buf) {
+		const size_t kAlign = 256;
+		if (size > (16u << 20)) {
+			xsdk_log_write("V4X: dynamic UBO rejected %u bytes", (unsigned)size);
+			return false;
+		}
+		const size_t off = (dynamicUBOCursor_ + (kAlign - 1)) & ~(kAlign - 1);
+		if (dynamicUBO_ && dynamicUBO_->valid_ && off + size <= dynamicUBO_->size_) {
+			*buf = dynamicUBO_;
+			*offset = off;
+			dynamicUBOCursor_ = off + size;
+			return true;
+		}
+		const size_t used = dynamicUBOCursor_;
+		size_t cap = std::max(off + size, dynamicUBO_ ? dynamicUBO_->size_ * 2 : (size_t)(64u << 10));
+		if (cap < (size_t)(64u << 10)) cap = 64u << 10;
+		V4XBuffer *next = new V4XBuffer(device_, physicalDevice_, cap, UNIFORM);
+		if (!next->valid_) {
+			delete next;
+			xsdk_log_write("V4X: dynamic UBO arena alloc failed %u bytes", (unsigned)cap);
+			return false;
+		}
+		if (dynamicUBO_ && dynamicUBO_->mapped_ && used > 0) {
+			memcpy(next->mapped_, dynamicUBO_->mapped_, used);
+			dynamicUBOExtraBuffers_.push_back(dynamicUBO_);
+		} else {
+			delete dynamicUBO_;
+		}
+		dynamicUBO_ = next;
+		*buf = next;
+		*offset = off;
+		dynamicUBOCursor_ = off + size;
+		return true;
+	}
 	void UpdateUBODescriptor(V4XPipeline *p) {
 		if (!p || !p->hasUBO_ || !p->descSet_ || !dynamicUBO_ || !dynamicUBO_->buffer_) return;
-		uint32_t binding = V4XFindBinding(p->bindings_, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+		uint32_t binding = V4XFindBinding(p->bindings_, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
 		if (binding == V4X_INVALID_BINDING) return;
-		VkDescriptorBufferInfo dbi{}; dbi.buffer = dynamicUBO_->buffer_; dbi.offset = 0; dbi.range = dynamicUBOSize_ > 0 ? dynamicUBOSize_ : dynamicUBO_->size_;
+		VkDescriptorBufferInfo dbi{}; dbi.buffer = dynamicUBO_->buffer_; dbi.offset = 0; dbi.range = dynamicUBORange_ > 0 ? dynamicUBORange_ : dynamicUBO_->size_;
 		VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-		w.dstSet = p->curSet_ ? p->curSet_ : p->descSet_; w.dstBinding = binding; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w.pBufferInfo = &dbi;
+		w.dstSet = p->curSet_ ? p->curSet_ : p->descSet_; w.dstBinding = binding; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w.pBufferInfo = &dbi;
 		vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
 	}
 
@@ -1479,20 +1625,21 @@ public:
 			}
 		}
 		if (curPipeline_->hasUBO_ && dynamicUBO_ && dynamicUBO_->buffer_) {
-			uint32_t binding = V4XFindBinding(curPipeline_->bindings_, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+			uint32_t binding = V4XFindBinding(curPipeline_->bindings_, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
 			if (binding != V4X_INVALID_BINDING) {
 				ubo = dynamicUBO_->buffer_;
-				uboRange = dynamicUBOSize_ > 0 ? dynamicUBOSize_ : dynamicUBO_->size_;
+				uboRange = dynamicUBORange_ > 0 ? dynamicUBORange_ : dynamicUBO_->size_;
 				dbi.buffer = ubo; dbi.offset = 0; dbi.range = uboRange;
 				writes[wrote] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 				writes[wrote].dstSet = set; writes[wrote].dstBinding = binding; writes[wrote].descriptorCount = 1;
-				writes[wrote].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; writes[wrote].pBufferInfo = &dbi;
+				writes[wrote].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; writes[wrote].pBufferInfo = &dbi;
 				wrote++;
 			}
 		}
 		if (wrote > 0) vkUpdateDescriptorSets(device_, (uint32_t)wrote, writes, 0, nullptr);
 		curPipeline_->curSet_ = set;
-		vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->layout_, 0, 1, &set, 0, nullptr);
+		const uint32_t dynamicOffset = (uint32_t)dynamicUBOCurrentOffset_;
+		vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->layout_, 0, 1, &set, 1, &dynamicOffset);
 	}
 	void BindPipeline(Pipeline *pipeline) override {
 		curPipeline_ = (V4XPipeline *)pipeline;
@@ -1568,6 +1715,11 @@ public:
 			delete b;
 		upExtraBuffers_.clear();
 		upBufferOffset_ = 0;
+		for (V4XBuffer *b : dynamicUBOExtraBuffers_)
+			delete b;
+		dynamicUBOExtraBuffers_.clear();
+		dynamicUBOCursor_ = 0;
+		dynamicUBOCurrentOffset_ = 0;
 	}
 	// TEMP-DIAG (UI menu rendering): dump the draw list of the frame before the swap dump,
 	// to correlate the presented image with the vertices the UI actually submits.
@@ -1675,9 +1827,13 @@ public:
 #if PPSSPP_TEMP_DIAG
 			if (size > (16u << 20)) xsdk_log_write("V4X: DrawUP dynUniforms %u bytes", (unsigned)size);
 #endif
-			if (!dynamicUBO_ || dynamicUBO_->size_ < size) { delete dynamicUBO_; dynamicUBO_ = new V4XBuffer(device_, physicalDevice_, std::max(size, (size_t)256), UNIFORM); }
-			dynamicUBO_->Write((const uint8_t *)dynUniforms, 0, size);
-			dynamicUBOSize_ = size;
+			size_t uboOffset = 0;
+			V4XBuffer *arena = nullptr;
+			if (AllocDynamicUniforms(size, &uboOffset, &arena)) {
+				arena->Write((const uint8_t *)dynUniforms, uboOffset, size);
+				dynamicUBOCurrentOffset_ = uboOffset;
+				if (size > dynamicUBORange_) dynamicUBORange_ = size;
+			}
 		}
 		for (const ClippedDraw &d : draws) {
 			if (!d.pipeline) continue;
@@ -1690,7 +1846,8 @@ public:
 			if (curPipeline_ && curPipeline_->hasUBO_ && dynamicUBO_ && dynamicUBO_->buffer_) {
 				UpdateUBODescriptor(curPipeline_);
 				VkDescriptorSet s = curPipeline_->curSet_ ? curPipeline_->curSet_ : curPipeline_->descSet_;
-				vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->layout_, 0, 1, &s, 0, nullptr);
+				const uint32_t dynamicOffset = (uint32_t)dynamicUBOCurrentOffset_;
+				vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, curPipeline_->layout_, 0, 1, &s, 1, &dynamicOffset);
 			}
 			VkRect2D sc{{d.clipx, d.clipy}, {(uint32_t)d.clipw, (uint32_t)d.cliph}};
 			vkCmdSetScissor(cmd_, 0, 1, &sc);
@@ -2349,7 +2506,11 @@ private:
 	V4XPipeline *curPipeline_ = nullptr;
 	V4XBuffer *boundVB_ = nullptr, *boundIB_ = nullptr, *boundLitVB_ = nullptr, *upBuffer_ = nullptr, *dynamicUBO_ = nullptr;
 	std::vector<V4XBuffer *> upExtraBuffers_;
+	std::vector<V4XBuffer *> dynamicUBOExtraBuffers_;
 	size_t upBufferOffset_ = 0;
+	size_t dynamicUBOCursor_ = 0;
+	size_t dynamicUBOCurrentOffset_ = 0;
+	size_t dynamicUBORange_ = 0;
 	std::vector<V4XBuffer *> gameUBOs_;
 	std::vector<V4XTexture *> allTextures_; // TEMP-DIAG readback tracking
 	struct PendingUpload {
@@ -2360,7 +2521,6 @@ private:
 	};
 	std::vector<PendingUpload> pendingUploads_;
 	VkDeviceSize boundVBOffset_ = 0, boundIBOffset_ = 0, boundLitOffset_ = 0;
-	size_t dynamicUBOSize_ = 0;
 	V4XTexture *boundTexture_ = nullptr;
 	// Second sampler slot: the palette of a depal shader (bound at slot 1).
 	V4XTexture *boundTexture1_ = nullptr;
